@@ -1,6 +1,6 @@
 function startGameRoulette(fontBase64 = "") {
     const settingsKey = 'game-roulette.settings';
-    const settings = {hltb: true, sound: true, winnerBanner: true, winnerLogo: true, hideWinnerIcon: false, steamRating: true, collectionId: '', installed: false, neverPlayed: false};
+    const settings = {hltb: true, sound: true, winnerBanner: true, winnerLogo: true, hideWinnerIcon: false, hideAchievements: false, steamRating: true, collectionId: '', installed: false, neverPlayed: false, mainStoryLimit: 3};
     const showLegacyWinnerLogo = false;
     try {
         const saved = JSON.parse(window.localStorage.getItem(settingsKey));
@@ -13,8 +13,25 @@ function startGameRoulette(fontBase64 = "") {
         try { window.localStorage.setItem(settingsKey, JSON.stringify(settings)); } catch {}
     }
 
+    const settingChanges = new Set();
+    const quickSettings = [
+        ['hltb', 'HLTB Support'],
+        ['sound', 'Sound'],
+        ['winnerBanner', 'Winner Banner'],
+        ['steamRating', 'Steam Review Rating'],
+        ['hideWinnerIcon', 'Hide Game Icon'],
+        ['hideAchievements', 'Hide Achievements'],
+    ];
+    function setOption(name, value) {
+        if (settings[name] === value) return;
+        settings[name] = value;
+        saveSettings();
+        for (const listener of settingChanges) listener(name, value);
+    }
+
     const attached = new WeakSet();
     const currentDialog = new WeakMap();
+    const lastWinnerBySelection = new Map();
     const soundtrackCollectionId = 'type-music';
     const coverCache = new WeakMap();
     const pendingArtDetails = new Map();
@@ -72,16 +89,21 @@ function startGameRoulette(fontBase64 = "") {
             --gr-muted: var(--gd-ink-soft, #a5adbb);
             --gr-accent: var(--gd-accent, rgb(var(--st-accent-1, 102, 192, 244)));
             --gr-border: color-mix(in srgb, var(--gr-ink) 15%, transparent);
-            --gr-radius: var(--st-border-radius, 4px);
-            --gr-window-radius: max(14px, var(--gr-radius));
-            --gr-cover-radius: max(7px, var(--gr-radius));
-            width: min(820px, calc(100vw - 44px)); max-height: calc(100vh - 38px);
+            --gr-radius: 4px;
+            --gr-window-radius: 14px;
+            --gr-cover-radius: 7px;
+            --gr-banner-shade: var(--gr-surface);
+            width: min(980px, 92vw); max-height: calc(100vh - 38px);
             box-sizing: border-box; margin: auto; padding: 0; overflow: auto; color: var(--gr-ink);
             border: 1px solid var(--gr-border); border-radius: var(--gr-window-radius);
             background: var(--gr-surface);
             box-shadow: 0 18px 60px #0008; font: 15px/1.4 "Motiva Sans", system-ui, sans-serif;
         }
         .gr-dialog::backdrop { background: rgb(0 0 0 / .62); }
+        .gr-dialog[data-positioned] {
+            top: var(--gr-dialog-top); bottom: auto; margin-block: 0;
+            max-height: calc(100vh - var(--gr-dialog-top) - 19px);
+        }
         .gr-dialog.gr-enhanced {
             --gr-surface: var(--se-surface);
             --gr-inset: var(--se-bg);
@@ -89,41 +111,107 @@ function startGameRoulette(fontBase64 = "") {
             --gr-muted: var(--se-text-muted);
             --gr-accent: var(--se-accent);
             --gr-border: var(--se-divider);
-            --gr-radius: var(--se-radius-sm);
-            font-family: var(--se-font);
         }
         .gr-head, .gr-footer { padding: 19px 24px; }
-        .gr-head { display: flex; align-items: center; gap: 12px; }
+        .gr-head { position: relative; z-index: 3; display: flex; align-items: center; gap: 12px; }
         .gr-head > div { flex: 1; min-width: 0; }
         .gr-head h2 { margin: 0; font: 400 30px/1.15 'Germania One', Georgia, serif; font-family: 'Germania One', Georgia, serif !important; }
         .gr-head p { color: var(--gr-muted); margin: 4px 0 0; overflow-wrap: anywhere; }
         .gr-head p:empty { display: none; }
-        .gr-head .gr-close { flex: none; border: 0; border-radius: var(--gr-radius); color: inherit; background: transparent; font: 20px/1.2 system-ui, sans-serif; padding: 1px 7px; cursor: pointer; }
-        .gr-head .gr-close:hover { background: var(--gr-border); }
+        .gr-head .gr-header-icon {
+            display: grid; place-items: center; flex: 0 0 20px; width: 20px; height: 30px;
+            padding: 0; border: 0; color: inherit; background: transparent; box-shadow: none;
+            font: 20px/1 system-ui, sans-serif; cursor: pointer;
+        }
+        .gr-head .gr-header-icon:is(:hover,[aria-expanded="true"]) { color: var(--gr-accent); }
+        .gr-head .gr-quick-toggle { margin-inline-end: -6px; }
+        .gr-quick-arrow, .gr-close-mark {
+            display: block; position: relative; width: 10px; height: 8px;
+        }
+        .gr-quick-arrow {
+            background: currentColor;
+            clip-path: path("M 1.7 1 H 8.3 Q 10.4 1 9.45 2.85 Q 8 5.05 6.55 6.35 Q 5 7.8 3.45 6.35 Q 2 5.05 .55 2.85 Q -.4 1 1.7 1 Z");
+        }
+        .gr-close-mark::before, .gr-close-mark::after {
+            content: ''; position: absolute; left: 50%; top: 50%;
+            width: 10px; height: 1.5px; border-radius: 1px; background: currentColor;
+            transform: translate(-50%, -50%) rotate(45deg);
+        }
+        .gr-close-mark::after { transform: translate(-50%, -50%) rotate(-45deg); }
+        .gr-quick-toggle[aria-expanded="true"] .gr-quick-arrow { transform: rotate(180deg); }
+        .gr-quick-menu {
+            position: absolute; right: 30px; top: calc(50% + 23px); z-index: 1;
+            box-sizing: border-box; width: min(256px, calc(100% - 46px));
+            max-height: min(420px, 60vh); overflow-y: auto;
+            padding: 12px 14px; border: 1px solid var(--gr-border); border-radius: 12px;
+            background: color-mix(in srgb, var(--gr-surface) 92%, var(--gr-ink));
+            box-shadow: 0 12px 32px #0008; font: 13px/1.3 system-ui, sans-serif;
+        }
+        .gr-quick-menu h3 { margin: 0 0 7px; font: 600 13px/1.3 system-ui, sans-serif; }
+        .gr-quick-menu > label {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 35px;
+            border-top: 1px solid var(--gr-border); cursor: pointer;
+        }
+        .gr-quick-menu > input { appearance: none; position: relative; flex: 0 0 34px; height: 19px; margin: 0;
+            border: 1px solid var(--gr-border); border-radius: 20px; background: var(--gr-inset); cursor: pointer; }
+        .gr-quick-menu > input::before { content: ''; position: absolute; inset: 2px auto 2px 2px;
+            aspect-ratio: 1; border-radius: 50%; background: var(--gr-ink); }
+        .gr-quick-menu > input:checked { background: color-mix(in srgb, var(--gr-accent) 46%, var(--gr-inset)); border-color: var(--gr-accent); }
+        .gr-quick-menu > input:checked::before { inset-inline: auto 2px; }
+        .gr-time-filter { border: 0; border-top: 1px solid var(--gr-border); min-inline-size: 0; margin: 10px 0 0; padding: 9px 0 0; }
+        .gr-time-filter label { display: flex; justify-content: space-between; gap: 8px; }
+        .gr-time-filter output { color: var(--gr-accent); }
+        .gr-time-filter {
+            --gr-time-track-inset: 24px;
+            --gr-time-thumb-radius: 7px;
+        }
+        .gr-time-filter input[type="range"] {
+            display: block; width: calc(100% - 2 * var(--gr-time-track-inset));
+            margin: 6px var(--gr-time-track-inset) 2px; accent-color: var(--gr-accent);
+        }
+        .gr-time-ticks {
+            position: relative; min-height: 1.3em;
+            margin-inline: calc(var(--gr-time-track-inset) + var(--gr-time-thumb-radius));
+        }
+        .gr-time-ticks > span { position: absolute; left: var(--gr-time-stop); transform: translateX(-50%); white-space: nowrap; }
+        .gr-time-ticks > span:nth-child(1) { --gr-time-stop: 0%; }
+        .gr-time-ticks > span:nth-child(2) { --gr-time-stop: calc(100% / 3); }
+        .gr-time-ticks > span:nth-child(3) { --gr-time-stop: calc(200% / 3); }
+        .gr-time-ticks > span:nth-child(4) { --gr-time-stop: 100%; }
+        .gr-time-ticks, .gr-time-status { color: var(--gr-muted); font-size: 12px; }
+        .gr-time-status { margin: 7px 0 0; }
+        .gr-quick-toggle[data-time-filter] { color: var(--gr-accent); }
+        .gr-dialog .gr-header-icon:focus-visible, .gr-dialog .gr-quick-menu input:focus-visible {
+            outline: 2px solid var(--gr-accent) !important; outline-offset: 2px;
+        }
         @media (max-width: 460px) {
             .gr-head { gap: 6px; padding-inline: 12px; }
             .gr-head h2 { font-size: 22px; }
             .gr-collections { font-size: 13px; }
         }
-        .gr-field { position: relative; padding-block: 13px; background: var(--gr-inset); overflow: hidden; }
-        .gr-reel {
-            overflow: hidden;
-            transition: filter 140ms ease-out;
-            mask-image: linear-gradient(to right,
-                transparent, rgb(0 0 0 / .28) 4%, rgb(0 0 0 / .68) 9%, rgb(0 0 0 / .93) 14%,
-                black 18%, black 82%,
-                rgb(0 0 0 / .93) 86%, rgb(0 0 0 / .68) 91%, rgb(0 0 0 / .28) 96%, transparent);
+        .gr-field { position: relative; padding-block: 14px; background: var(--gr-inset); overflow: hidden; }
+        .gr-reel { position: relative; z-index: 0; overflow: hidden; }
+        .gr-field:has(> .gr-reel:not([hidden]))::after {
+            content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+            background: linear-gradient(to right,
+                rgb(0 0 0 / .86), rgb(0 0 0 / .45) 7%, transparent 18%,
+                transparent 82%, rgb(0 0 0 / .45) 93%, rgb(0 0 0 / .86));
         }
-        .gr-reel[data-spinning] { filter: blur(.45px); }
         .gr-track {
             position: relative; display: flex; align-items: center; width: max-content; min-height: 160px;
-            gap: 9px; padding-block: 7px; will-change: transform;
+            gap: 16px; padding-block: 7px; will-change: transform;
         }
         .gr-card {
             box-sizing: border-box; flex: none; position: relative; display: grid; place-items: center;
-            width: clamp(84px, 13vw, 112px); aspect-ratio: 2 / 3; overflow: hidden; margin: 0;
+            width: clamp(84px, min(17.5vw, 27vh), 148px); aspect-ratio: 2 / 3; overflow: hidden; margin: 0;
             border: 1px solid var(--gr-border); border-radius: var(--gr-cover-radius);
-            background: var(--gr-surface); transform: scale(var(--gr-card-scale, 1));
+            background: var(--gr-surface);
+            transition: transform .2s ease;
+        }
+        .gr-card-art { position: absolute; inset: 0; transition: filter .2s ease; }
+        .gr-card-art::after {
+            content: ''; position: absolute; inset: 0; pointer-events: none;
+            background: rgb(0 0 0 / .68); opacity: 0; transition: opacity .2s ease;
         }
         .gr-cover-fallback {
             position: absolute; inset: 0; display: grid; grid-template-rows: 1fr auto; align-items: center;
@@ -143,33 +231,78 @@ function startGameRoulette(fontBase64 = "") {
             inset-block: 0 auto; height: 72%; object-fit: contain;
         }
         .gr-card-wide .gr-cover-fallback b { visibility: hidden; }
-        .gr-card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-        .gr-card { transition: opacity 260ms ease; }
-        .gr-track:has(.gr-winner) .gr-card:not(.gr-winner) { opacity: .52; }
-        .gr-card.gr-winner {
-            z-index: 1; border-color: var(--gr-accent);
-            box-shadow: 0 0 12px color-mix(in srgb, var(--gr-accent) 65%, transparent);
-            animation: gr-winner-glow 540ms ease-out;
+        .gr-card img {
+            position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
         }
+        .gr-track[data-spin-cards] .gr-card img:not(.gr-cover-sharp-layer) {
+            filter: blur(.7px);
+        }
+        .gr-cover-sharp-layer { opacity: 0; will-change: opacity; transition: opacity 160ms ease-in-out; }
+        .is-center .gr-cover-sharp-layer { opacity: .7; }
+        .gr-cover-settling .gr-cover-sharp-layer, .gr-winner .gr-cover-sharp-layer { opacity: 1; }
+        .gr-track[data-highlight] .gr-card:not(.is-center) { transform: scale(.94); }
+        .gr-track[data-highlight] .gr-card:not(.is-center) .gr-card-art::after { opacity: 1; }
+        .gr-track[data-highlight] .gr-card.is-center {
+            z-index: 4; transform: scale(1.03);
+        }
+        .gr-card.is-center .gr-card-art { filter: saturate(1.05) brightness(1.05); }
+        .gr-card-outline {
+            position: absolute; top: 50%; left: 0; z-index: 2; box-sizing: border-box;
+            translate: 0 -50%;
+            border-radius: var(--gr-cover-radius); pointer-events: none; will-change: transform;
+        }
+        .gr-card-outline > span {
+            position: absolute; inset: 0; box-sizing: border-box;
+            border: 2px solid var(--gr-accent); border-radius: inherit;
+            transition: opacity 120ms ease-out;
+        }
+        .gr-field[data-spinning] .gr-card-outline.is-settling > span {
+            opacity: .5;
+            filter: blur(.5px);
+        }
+        .gr-card-outline::before {
+            content: ''; position: absolute; inset: -1px; border-radius: inherit;
+            box-shadow: 0 0 24px color-mix(in srgb, var(--gr-accent) 38%, transparent), 0 8px 24px rgb(0 0 0 / .55);
+            opacity: var(--gr-glow-opacity, 1);
+        }
+        .gr-footer[data-hide-banner]::before { display: none; }
+        .gr-footer[data-hide-icon] .gr-winner-icon, .gr-footer[data-hide-rating] .gr-review-rating { display: none; }
         .gr-pointer {
-            position: absolute; z-index: 1; inset-block: 0; inset-inline-start: 50%; width: 0;
+            position: absolute; z-index: 3; inset-block: 0; inset-inline-start: 50%; width: 0;
             pointer-events: none;
         }
         .gr-pointer::before, .gr-pointer::after {
             content: ''; position: absolute; left: -7px; border-inline: 7px solid transparent;
         }
-        .gr-pointer::before { top: 0; border-top: 9px solid var(--gr-accent); }
-        .gr-pointer::after { bottom: 0; border-bottom: 9px solid var(--gr-accent); }
-        .gr-reel:has(.gr-winner) + .gr-pointer { animation: gr-pointer-flash 420ms ease-out; }
-        @keyframes gr-winner-glow {
-            from { box-shadow: 0 0 18px 2px color-mix(in srgb, var(--gr-accent) 82%, transparent); }
+        .gr-pointer::before, .gr-pointer::after {
+            filter: drop-shadow(0 0 8px color-mix(in srgb, var(--gr-accent) 90%, transparent));
+        }
+        .gr-pointer::before { top: 6px; border-top: 8px solid var(--gr-accent); }
+        .gr-pointer::after { bottom: 6px; border-bottom: 8px solid var(--gr-accent); }
+        @media (prefers-reduced-motion: no-preference) {
+            .gr-field:not([data-spinning]):has(.gr-winner:not(.gr-restored)) .gr-pointer {
+                animation: gr-pointer-flash 420ms ease-out;
+            }
+            .gr-field:not([data-spinning]):has(.gr-winner:not(.gr-restored)) .gr-card-outline::after {
+                content: ''; position: absolute; inset: -1px; border-radius: inherit;
+                box-shadow: 0 0 18px 2px color-mix(in srgb, var(--gr-accent) 82%, transparent);
+                opacity: 0; animation: gr-winner-glow 540ms ease-out;
+            }
         }
         @keyframes gr-pointer-flash {
             from { filter: brightness(1.45) drop-shadow(0 0 5px var(--gr-accent)); }
         }
+        @keyframes gr-winner-glow {
+            from { opacity: 1; }
+        }
         .gr-footer {
+            --gr-chip-fill: color-mix(in srgb, var(--gr-ink) 6%, transparent);
+            --gr-chip-border: color-mix(in srgb, var(--gr-ink) 7%, transparent);
+            --gr-chip-height: 31px;
             position: relative; isolation: isolate; display: flex; align-items: center;
-            flex-wrap: wrap; gap: 12px 16px; padding-block-start: 25px;
+            flex-wrap: wrap; justify-content: flex-end; gap: 12px 16px; padding-block-start: 25px;
+            box-sizing: border-box; min-block-size: clamp(126px, min(14.1vw, 29vh), 150px);
+            align-content: center;
         }
         .gr-footer::before {
             content: ''; position: absolute; z-index: -1; pointer-events: none;
@@ -180,37 +313,67 @@ function startGameRoulette(fontBase64 = "") {
         }
         .gr-footer[data-winner-banner]::before {
             inset: 0;
+            z-index: -2;
+            background: var(--gr-winner-art) center 52% / cover no-repeat;
+            filter: saturate(1.18); opacity: 1; mask-image: none;
+        }
+        .gr-footer[data-winner-banner]:not([data-hide-banner])::after {
+            content: ''; position: absolute; z-index: -1; pointer-events: none; inset: 0;
             background:
-                linear-gradient(90deg, var(--gr-surface),
-                    color-mix(in srgb, var(--gr-surface) 93%, transparent) 17%,
-                    color-mix(in srgb, var(--gr-surface) 32%, transparent) 56%,
-                    color-mix(in srgb, var(--gr-surface) 75%, transparent) 85%, var(--gr-surface)),
-                linear-gradient(0deg, var(--gr-surface),
-                    color-mix(in srgb, var(--gr-surface) 25%, transparent) 75%),
-                var(--gr-winner-art) center 52% / cover no-repeat;
-            filter: none; opacity: 1; mask-image: none;
+                linear-gradient(90deg, var(--gr-banner-shade),
+                    color-mix(in srgb, var(--gr-banner-shade) 93%, transparent) 17%,
+                    color-mix(in srgb, var(--gr-banner-shade) 32%, transparent) 56%,
+                    color-mix(in srgb, var(--gr-banner-shade) 75%, transparent) 85%, var(--gr-banner-shade)),
+                linear-gradient(0deg, var(--gr-banner-shade),
+                    color-mix(in srgb, var(--gr-banner-shade) 25%, transparent) 75%);
         }
-        .gr-footer > button.DialogButton { width: auto; min-inline-size: 88px; flex: 0 0 auto; border-radius: max(8px, var(--gr-radius)); }
-        .gr-dialog .gr-footer > button.gr-spin.Primary {
+        .gr-dialog[data-darker-banner-color] {
+            --gr-banner-shade: color-mix(in srgb, var(--gr-surface) 35%, black);
+        }
+        .gr-dialog[data-space-theme] { --gr-banner-shade: black; }
+        .gr-dialog .gr-footer > button.gr-action {
             display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-            background: color-mix(in srgb, var(--gr-accent) 44%, var(--gr-surface)) !important;
-            color: var(--gr-ink);
-            box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gr-accent) 55%, transparent);
+            flex: 0 0 auto; min-inline-size: 92px; padding: 0 16px;
+            font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+            border-radius: 999px !important;
+            box-shadow: none !important; text-shadow: none !important;
+            background: var(--gr-chip-fill) !important;
+            color: var(--gr-ink) !important;
         }
-        .gr-dialog .gr-footer > button.gr-spin.Primary:hover:not(:disabled) {
-            background: color-mix(in srgb, var(--gr-accent) 53%, var(--gr-surface)) !important;
+        .gr-footer > button.gr-action { min-block-size: 35px; }
+        .gr-footer > .gr-action:hover:not(:disabled) {
+            background: color-mix(in srgb, var(--gr-ink) 11%, transparent) !important;
         }
-        .gr-spin-icon::before { content: '↻'; display: block; font: 18px/1 system-ui, sans-serif; }
+        .gr-dialog .gr-footer > .gr-action:focus-visible { outline: 1px solid var(--gr-accent) !important; outline-offset: 2px; }
+        .gr-spin-icon::before { content: "↻"; display: block; font: 18px/1 system-ui, sans-serif; color: var(--gr-accent); }
+        .gr-play-icon { color: #a7cc75; }
         .gr-outcome {
             flex: 0 0 100%; min-width: 0; display: flex; align-items: center;
-            flex-wrap: wrap; justify-content: space-between; gap: 4px 18px;
+            flex-wrap: wrap; justify-content: space-between; gap: 8px 18px;
         }
         .gr-result { min-height: 25px; min-width: 0; margin: 0; flex: 1 1 16rem; overflow-wrap: anywhere; font-size: 15px; font-weight: 400; }
         .gr-times {
-            display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; max-inline-size: 100%;
+            display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0; max-inline-size: 100%;
             color: var(--gr-muted); font-size: 12px;
         }
-        .gr-times strong { display: block; color: var(--gr-ink); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+        .gr-metrics {
+            display: flex; flex: 1 1 auto; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0;
+        }
+        .gr-times > span:not(.gr-times-loading), .gr-achievements, .gr-footer > .gr-action {
+            box-sizing: border-box; min-block-size: var(--gr-chip-height);
+            border-radius: 999px; background: var(--gr-chip-fill);
+            border: 1px solid var(--gr-chip-border);
+            backdrop-filter: blur(8px);
+        }
+        .gr-times > span:not(.gr-times-loading), .gr-achievements {
+            display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px;
+            line-height: 16px;
+        }
+        .gr-metric-text { white-space: nowrap; }
+        .gr-metric-text strong { margin-inline-start: 2px; }
+        .gr-times strong, .gr-achievement-count { color: var(--gr-ink); font-size: 13px; line-height: inherit; font-weight: 600; font-variant-numeric: tabular-nums; }
+        .gr-footer[data-hide-achievements] .gr-achievements { display: none; }
+        .gr-achievements svg { width: 16px; height: 16px; color: #d5af6f; flex: none; }
         @media (max-width: 600px) {
             .gr-outcome { display: grid; }
         }
@@ -231,6 +394,10 @@ function startGameRoulette(fontBase64 = "") {
         .gr-result:has(.gr-winner-icon) { display: flex; align-items: center; gap: 10px; }
         .gr-winner-icon { display: block; flex: none; inline-size: 32px; block-size: 32px; border-radius: 5px; object-fit: contain; }
         .gr-winner-name { min-inline-size: 0; font-family: inherit !important; }
+        .gr-dialog a.gr-winner-name, .gr-dialog a.gr-winner-name:hover {
+            color: inherit; text-decoration: none; cursor: pointer;
+        }
+        .gr-dialog a.gr-winner-name:focus-visible { outline: 1px solid var(--gr-accent); outline-offset: 3px; }
         .gr-review-rating {
             --gr-review-track: color-mix(in srgb, var(--gr-muted) 38%, var(--gr-surface));
             --gr-review-color: #87bf90;
@@ -269,41 +436,47 @@ function startGameRoulette(fontBase64 = "") {
             to { opacity: 1; transform: translateY(0); }
         }
         @media (prefers-reduced-motion: reduce) {
-            .gr-card { transition: none; }
-            .gr-card.gr-winner, .gr-reel:has(.gr-winner) + .gr-pointer { animation: none; }
+            .gr-card, .gr-card-art, .gr-card-art::after, .gr-card-outline { transition: none; }
             .gr-result[data-winner] { animation: none; }
             .gr-times-loading::before { animation: none; }
         }
-        .gr-filters { margin-inline-end: auto; display: flex; flex-wrap: wrap; gap: 8px 16px; }
-        .gr-filter { position: relative; display: inline-flex; align-items: center; gap: 7px; color: var(--gr-muted); }
+        .gr-filters { margin-block-start: 8px; padding-block-start: 9px; border-top: 1px solid var(--gr-border); display: flex; flex-wrap: wrap; gap: 8px; }
+        .gr-filter {
+            position: relative; display: inline-flex; align-items: center; gap: 7px;
+            padding: 6px 13px; border-radius: 999px; cursor: pointer; user-select: none;
+            font-size: 13px; font-weight: 500; color: var(--gr-muted);
+            background: color-mix(in srgb, var(--gr-ink) 6%, transparent);
+            border: 1px solid color-mix(in srgb, var(--gr-ink) 7%, transparent);
+            backdrop-filter: blur(8px);
+            transition: all 180ms ease;
+        }
+        .gr-filter:focus-within { outline: 2px solid var(--gr-accent); outline-offset: 2px; }
+        .gr-filter:hover {
+            background: color-mix(in srgb, var(--gr-ink) 10%, transparent);
+            border-color: color-mix(in srgb, var(--gr-ink) 14%, transparent);
+            color: var(--gr-ink);
+        }
+        .gr-filter:has(input:checked) {
+            background: color-mix(in srgb, var(--gr-accent) 18%, transparent);
+            border-color: color-mix(in srgb, var(--gr-accent) 45%, transparent);
+            color: var(--gr-ink);
+        }
         .gr-filter input { position: absolute; inset-inline-start: 0; opacity: 0; width: 15px; height: 15px; margin: 0; }
         .gr-check {
-            display: grid; place-items: center; box-sizing: border-box; flex: 0 0 15px;
-            width: 15px; height: 15px; border: 1px solid color-mix(in srgb, var(--gr-muted) 60%, var(--gr-inset));
-            border-radius: 4px; background: var(--gr-inset);
+            display: block; box-sizing: border-box; flex: 0 0 7px;
+            width: 7px; height: 7px; border-radius: 50%;
+            background: currentColor; opacity: .45; transition: all 160ms ease;
         }
         .gr-filter input:checked + .gr-check {
-            background: color-mix(in srgb, var(--gr-accent) 44%, var(--gr-surface)); border-color: var(--gr-accent);
+            background: var(--gr-accent); opacity: 1; box-shadow: 0 0 6px var(--gr-accent);
         }
-        .gr-filter input:checked + .gr-check::before {
-            content: ''; width: 6px; height: 3px; border: solid var(--gr-ink); border-width: 0 0 2px 2px;
-            transform: translateY(-1px) rotate(-45deg);
-        }
-        .gr-filter input:disabled + .gr-check { opacity: .45; }
+        .gr-filter input:disabled + .gr-check { opacity: .3; }
         @media (forced-colors: active) {
             .gr-filter input { position: static; opacity: 1; }
             .gr-check { display: none; }
         }
         .gr-empty { min-height: 174px; display: grid; place-items: center; color: var(--gr-muted); }
     `;
-
-    // Shuffle through each whole-second duration before refilling the pool.
-    const spinDurations = [];
-    function nextSpinDuration() {
-        if (!spinDurations.length) spinDurations.push(7000, 8000, 9000, 10000, 11000, 12000, 13000);
-        const index = Math.floor(Math.random() * spinDurations.length);
-        return spinDurations.splice(index, 1)[0];
-    }
 
     function element(doc, tag, className, label) {
         const node = doc.createElement(tag);
@@ -400,29 +573,110 @@ function startGameRoulette(fontBase64 = "") {
         return [...games.values()];
     }
 
-    async function getCompletionTimes(game) {
+    const completionCacheKey = 'game-roulette-completion-times';
+    const completionCache = new Map();
+    const completionLookups = new Map();
+    const checkedPlaytimesKey = 'game-roulette-checked-playtimes';
+    const checkedPlaytimes = new Set();
+    const checkedDisplayPlaytimesKey = 'game-roulette-checked-display-playtimes';
+    const checkedDisplayPlaytimes = new Set();
+    const timeLimits = [5, 10, 20, Infinity];
+    const manualPlaytimesKey = 'game-roulette-manual-playtimes';
+    const manualPlaytimes = new Map();
+    try {
+        for (const [appid, entry] of JSON.parse(window.localStorage.getItem(completionCacheKey) || '[]')) {
+            if (Number.isInteger(appid) && Array.isArray(entry?.values) && entry.values.length) {
+                completionCache.set(appid, entry);
+            }
+        }
+    } catch {}
+    try {
+        const saved = JSON.parse(window.localStorage.getItem(checkedPlaytimesKey) || '[]');
+        for (const appid of saved) {
+            if (Number.isInteger(appid) && appid > 0) checkedPlaytimes.add(appid);
+        }
+    } catch {}
+    try {
+        const saved = JSON.parse(window.localStorage.getItem(checkedDisplayPlaytimesKey) || '[]');
+        for (const appid of saved) {
+            if (Number.isInteger(appid) && appid > 0) checkedDisplayPlaytimes.add(appid);
+        }
+    } catch {}
+    try {
+        for (const [appid, hours] of JSON.parse(window.localStorage.getItem(manualPlaytimesKey) || '[]')) {
+            if (Number.isInteger(appid) && Number.isFinite(hours) && hours > 0) manualPlaytimes.set(appid, hours);
+        }
+    } catch {}
+
+    function mainStoryHours(game) {
         const appid = Number(game.appid);
-        if (game.app_type !== 1 || !Number.isInteger(appid) || appid <= 0 || appid >= 0x80000000) return null;
-        try {
+        return manualPlaytimes.get(appid) ??
+            completionCache.get(appid)?.values.find(([label]) => label === 'Main Story')?.[1];
+    }
+
+    function needsPlaytimeCheck(game) {
+        return hasSteamPlaytimeLookup(game) && mainStoryHours(game) === undefined &&
+            !checkedPlaytimes.has(Number(game.appid));
+    }
+
+    function hasSteamPlaytimeLookup(game) {
+        const appid = Number(game.appid);
+        return game.app_type === 1 && Number.isInteger(appid) && appid > 0 && appid < 0x80000000;
+    }
+
+    async function lookupCompletionTimes(appid, name) {
+        const getValues = data => [['Main Story', data?.comp_main], ['Main + Extras', data?.comp_plus], ['100%', data?.comp_100]]
+            .filter(([, hours]) => Number.isFinite(hours) && hours > 0);
+        const read = async request => {
+            try {
+                const response = await request();
+                return typeof response === 'string' ? JSON.parse(response) : response;
+            } catch {
+                return null;
+            }
+        };
+        const payload = await read(() => Millennium.callServerMethod?.('game-roulette', 'GetCompletionTimes', {
+            app_id: appid,
+            game_name: name,
+        }));
+        let values = getValues(payload?.success ? payload.data : null);
+        const hasMainStory = entries => entries.some(([label]) => label === 'Main Story');
+        if (!hasMainStory(values)) {
             const lookup = window.HLTBForSteamLookup || (args =>
                 Millennium.callServerMethod?.('hltb-for-millennium', 'GetHltbData', args));
-            const args = {
-                app_id: appid,
-                fallback_name: game.display_name,
-                force_refresh: false,
-            };
-            const response = await lookup(args);
-            const payload = typeof response === 'string' ? JSON.parse(response) : response;
-            if (!payload?.success || !payload.data) return null;
-            const values = [['Main Story', payload.data.comp_main], ['100%', payload.data.comp_100]]
-                .filter(([, hours]) => Number.isFinite(hours) && hours > 0);
-            const refresh = payload.fromCache && payload.isStale
-                ? () => Promise.resolve().then(() => lookup({...args, force_refresh: true})).catch(() => {})
-                : undefined;
-            return {values, refresh};
-        } catch {
+            const backup = await read(() => lookup({app_id: appid, fallback_name: name, force_refresh: false}));
+            const extra = getValues(backup?.success ? backup.data : null);
+            values = [...new Map([...extra, ...values])];
+        }
+        values = [...new Map([...(completionCache.get(appid)?.values ?? []), ...values])];
+        if (values.length) {
+            const savedAt = Number.isFinite(payload?.cached_at) ? payload.cached_at * 1000 : Date.now();
+            completionCache.set(appid, {values, savedAt});
+            try { window.localStorage.setItem(completionCacheKey, JSON.stringify([...completionCache])); } catch {}
+        }
+        if (!hasMainStory(values)) {
+            checkedPlaytimes.add(appid);
+            try { window.localStorage.setItem(checkedPlaytimesKey, JSON.stringify([...checkedPlaytimes])); } catch {}
+        }
+        if (!values.length) {
+            checkedDisplayPlaytimes.add(appid);
+            try { window.localStorage.setItem(checkedDisplayPlaytimesKey, JSON.stringify([...checkedDisplayPlaytimes])); } catch {}
             return null;
         }
+        return {values};
+    }
+
+    async function getCompletionTimes(game, requireMainStory = false) {
+        const appid = Number(game.appid);
+        if (!hasSteamPlaytimeLookup(game)) return null;
+        const cached = completionCache.get(appid);
+        if (cached && (!requireMainStory || mainStoryHours(game) !== undefined)) return cached;
+        if ((requireMainStory ? checkedPlaytimes : checkedDisplayPlaytimes).has(appid)) return cached ?? null;
+        if (!completionLookups.has(appid)) {
+            const request = lookupCompletionTimes(appid, game.display_name).finally(() => completionLookups.delete(appid));
+            completionLookups.set(appid, request);
+        }
+        return completionLookups.get(appid);
     }
 
     function artSources(game) {
@@ -453,6 +707,18 @@ function startGameRoulette(fontBase64 = "") {
             images.push(local('header.jpg'));
         }
         return [...new Set(images.filter(source => typeof source === 'string' && source))];
+    }
+
+    async function getAchievementCount(game) {
+        if (game.app_type !== 1) return null;
+        try {
+            const response = await window.SteamClient?.Apps?.GetMyAchievementsForApp?.(String(game.appid));
+            const entries = response?.data?.rgAchievements;
+            if (response?.result !== 1 || !Array.isArray(entries) || !entries.length) return null;
+            return { unlocked: entries.filter(entry => entry?.bAchieved === true).length, total: entries.length };
+        } catch {
+            return null;
+        }
     }
 
     async function libraryArtSources(game, kind) {
@@ -583,7 +849,7 @@ function startGameRoulette(fontBase64 = "") {
                     const minWidth = kind === 'icon' ? 16 : 48;
                     const minHeight = kind === 'icon' ? 16 : 32;
                     if (image.naturalWidth < minWidth || image.naturalHeight < minHeight) continue;
-                    if (kind === 'banner' && image.naturalWidth < image.naturalHeight * 2) continue;
+                    if (kind === 'banner' && image.naturalWidth * 9 < image.naturalHeight * 16) continue;
                     if (kind === 'logo') {
                         const bounds = getTransparentLogoBounds(doc, image);
                         if (!bounds) continue;
@@ -614,34 +880,45 @@ function startGameRoulette(fontBase64 = "") {
         return games[Math.floor(Math.random() * games.length)];
     }
 
-    function buildSpinCards(games, selected, prefixIds, targetIndex) {
-        const spacing = Math.min(10, games.length - 1);
-        const recent = prefixIds.slice(Math.max(0, prefixIds.length - spacing));
-        const cards = [];
-        const append = game => {
-            cards.push(game);
-            recent.push(String(game.appid));
-            if (recent.length > spacing) recent.shift();
-        };
-        const appendFiller = () => append(random(games.filter(game => !recent.includes(String(game.appid)))));
-
-        // Let the preselected winner come around again if it is still in the recent cards.
-        while (prefixIds.length + cards.length < targetIndex || recent.includes(String(selected.appid))) {
-            appendFiller();
-        }
-        const winnerIndex = prefixIds.length + cards.length;
-        append(selected);
-        for (let i = 0; i < 5; i++) appendFiller();
-        return {cards, winnerIndex};
+    const spinDurations = [];
+    function nextSpinDuration() {
+        if (!spinDurations.length) spinDurations.push(7000, 8000, 9000, 10000, 11000, 12000, 13000);
+        const index = Math.floor(Math.random() * spinDurations.length);
+        return spinDurations.splice(index, 1)[0];
     }
 
-    function makeCard(doc, game) {
+    function buildSpinCards(games, startGame, selected, firstIndex, winnerIndex, leadingGames = []) {
+        const spacing = Math.min(10, games.length - 1);
+        const cards = [...leadingGames];
+        for (let index = cards.length; index < winnerIndex + 8; index++) {
+            if (index === winnerIndex) {
+                cards.push(selected);
+            } else if (index === firstIndex) {
+                cards.push(startGame);
+            } else {
+                const nextIndex = index < firstIndex ? firstIndex : winnerIndex;
+                const nextFixedGame = index < firstIndex ? startGame : selected;
+                const reserve = nextIndex > index && nextIndex - index <= spacing;
+                const pool = reserve ? games.filter(game => game.appid !== nextFixedGame.appid) : games;
+                const recent = spacing ? cards.slice(-spacing) : [];
+                const candidates = pool.filter(game => !recent.some(card => card.appid === game.appid));
+                // A small collection can exhaust all candidates before a fixed landing.
+                const oldestAllowed = recent.find(card => pool.some(game => game.appid === card.appid));
+                cards.push(candidates.length ? random(candidates) : oldestAllowed || random(games));
+            }
+        }
+        return cards;
+    }
+
+    function makeCard(doc, game, prepareSharpCover) {
         const card = element(doc, 'figure', 'gr-card');
         card.dataset.appid = String(game.appid);
+        const art = element(doc, 'div', 'gr-card-art');
         const label = element(doc, 'div', 'gr-cover-fallback');
         const initial = [...game.display_name.trim()][0] || '?';
         label.append(element(doc, 'b', '', initial.toUpperCase()), element(doc, 'span', 'gr-cover-title', game.display_name));
-        card.append(label);
+        art.append(label);
+        card.append(art);
         void loadArtwork(doc, game).then(cover => {
             if (!cover || !card.isConnected) return;
             const image = cover.cloneNode();
@@ -649,53 +926,125 @@ function startGameRoulette(fontBase64 = "") {
             const wide = cover.naturalWidth >= cover.naturalHeight;
             card.classList.toggle('gr-card-wide', wide);
             if (!wide) label.hidden = true;
-            card.append(image);
+            art.append(image);
+            if (prepareSharpCover) {
+                const sharpLayer = image.cloneNode();
+                sharpLayer.classList.add('gr-cover-sharp-layer');
+                art.append(sharpLayer);
+            }
         });
         return card;
     }
 
-    function playSpinTone(audio, finished = false) {
+    function playSoftTone(audio, frequency, duration, peak) {
         if (!settings.sound || audio?.state !== 'running') return;
         const now = audio.currentTime;
-        const end = now + (finished ? .14 : .028);
-        const tone = audio.createOscillator();
+        const osc = audio.createOscillator();
         const gain = audio.createGain();
-        tone.type = 'sine';
-        tone.frequency.setValueAtTime(finished ? 392 : 720, now);
-        tone.frequency.exponentialRampToValueAtTime(finished ? 523 : 240, end);
-        gain.gain.setValueAtTime(.0001, now);
-        gain.gain.exponentialRampToValueAtTime(finished ? .055 : .025, now + .005);
-        gain.gain.exponentialRampToValueAtTime(.0001, end);
-        tone.connect(gain).connect(audio.destination);
-        tone.start(now);
-        tone.stop(end);
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(frequency, now);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(peak, now + Math.min(0.012, duration / 5));
+        gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+        osc.connect(gain).connect(audio.destination);
+        osc.start(now);
+        osc.stop(now + duration + 0.004);
     }
 
-    function watchReelSound(view, reel, track, audio) {
-        if (!audio) return () => {};
-        let frame;
-        let lastCard;
-        let lastTick = -Infinity;
-        const tick = now => {
-            const [first, second] = track.children;
-            if (first && second) {
-                const firstRect = first.getBoundingClientRect();
-                const step = second.getBoundingClientRect().left - firstRect.left;
-                const visible = reel.getBoundingClientRect();
-                if (step > 0 && visible.width > 0) {
-                    const position = visible.left + visible.width / 2 - firstRect.left - firstRect.width / 2;
-                    const card = Math.round(position / step);
-                    if (lastCard !== undefined && card !== lastCard && now - lastTick >= 44) {
-                        playSpinTone(audio);
-                        lastTick = now;
+    function translateTrack(track, x) {
+        const transform = 'translate3d(' + x + 'px, 0, 0)';
+        if (track.style.transform !== transform) track.style.transform = transform;
+    }
+
+    function animateReel({view, track, reel, startX, endX, duration, firstIndex, winningCard, outline, highlight, placeReel, audio}) {
+        const [first, second] = track.children;
+        const firstCenter = first.offsetLeft + first.offsetWidth / 2;
+        const step = second ? second.offsetLeft - first.offsetLeft : first.offsetWidth;
+        const totalCards = track.children.length;
+        // Card transforms do not change layout. Measure once before changing classes in the animation.
+        const cardBoxes = Array.from(track.children, card => ({
+            left: card.offsetLeft, width: card.offsetWidth, height: card.offsetHeight,
+        }));
+        const winnerIndex = Array.prototype.indexOf.call(track.children, winningCard);
+        const stageCenter = reel.clientWidth / 2;
+        const pixel = 1 / (view.devicePixelRatio || 1);
+        const sharpnessThreshold = .25 * pixel;
+        const travel = Math.abs(endX - startX);
+        const tailDistance = Math.min(travel, 16 * pixel);
+        // The winner becomes closest to the pointer about half a card step before landing.
+        const approachDuration = 1250;
+        const brakingPower = Math.log((step / 2) / travel) / Math.log(approachDuration / duration);
+        const tailPower = Math.min(1.5, brakingPower);
+        const tailTime = Math.pow(tailDistance / travel, 1 / brakingPower);
+        const rampEnd = Math.min(360, duration);
+        let startTime;
+        let lastCenterIndex = firstIndex;
+        let lastTickTime = -Infinity;
+        let lastX = startX;
+        let sharpening = false;
+        const glowAt = t => {
+            // Keep the moving outline crisp until the final braking phase.
+            const fade = Math.max(0, Math.min(1, (t - .76) / .18));
+            return Math.round(100 * fade * fade * (3 - 2 * fade)) / 100;
+        };
+        let lastGlow = glowAt(0);
+        outline.style.setProperty('--gr-glow-opacity', String(lastGlow));
+        let frameId;
+        let complete;
+        const finished = new Promise(resolve => { complete = resolve; });
+        const frame = now => {
+            startTime ??= now;
+            const elapsed = now - startTime;
+            const ramp = Math.min(elapsed / rampEnd, 1);
+            // Ease into the existing trajectory and match its speed at the join.
+            const t = Math.min(elapsed * ramp * (2 - ramp) / duration, 1);
+            let remaining = Math.pow(1 - t, brakingPower);
+            if (1 - t < tailTime) {
+                // Match the incoming velocity, then spend less time on subpixel motion.
+                const u = (1 - t) / tailTime;
+                remaining = (tailDistance / travel) * Math.pow(u, tailPower) / (1 + (brakingPower - tailPower) * (1 - u));
+            }
+            const eased = 1 - remaining;
+            const x = t === 1 ? endX : startX + (endX - startX) * eased;
+            if (!sharpening && Math.abs(endX - x) <= sharpnessThreshold) {
+                sharpening = true;
+                winningCard.classList.add('gr-cover-settling');
+            }
+            const glow = glowAt(t);
+            if (glow !== lastGlow) {
+                outline.style.setProperty('--gr-glow-opacity', String(glow));
+                lastGlow = glow;
+            }
+            const centerIndex = Math.round((stageCenter - x - firstCenter) / step);
+            if (centerIndex !== lastCenterIndex && centerIndex >= 0 && centerIndex < totalCards) {
+                lastCenterIndex = centerIndex;
+                highlight(track.children[centerIndex], cardBoxes[centerIndex]);
+                outline.classList.toggle('is-settling', centerIndex === winnerIndex && t < 1);
+                if (t < 1 && now - lastTickTime >= 40) {
+                    const cardsLeft = winnerIndex - centerIndex;
+                    if (cardsLeft >= 1 && cardsLeft <= 3) {
+                        playSoftTone(audio, 260 + 20 * cardsLeft, 0.041 - 0.003 * cardsLeft, 0.013);
+                    } else {
+                        playSoftTone(audio, cardsLeft === 0 ? 270 : 325, 0.026, 0.013);
                     }
-                    lastCard = card;
+                    lastTickTime = now;
                 }
             }
-            frame = view.requestAnimationFrame(tick);
+            if (x !== lastX) {
+                placeReel(x, centerIndex === winnerIndex && Math.abs(endX - x) <= pixel ? endX : undefined);
+                lastX = x;
+            }
+            if (t < 1) frameId = view.requestAnimationFrame(frame);
+            else complete(true);
         };
-        frame = view.requestAnimationFrame(tick);
-        return () => view.cancelAnimationFrame(frame);
+        frameId = view.requestAnimationFrame(frame);
+        return {
+            finished,
+            cancel() {
+                view.cancelAnimationFrame(frameId);
+                complete(false);
+            },
+        };
     }
 
     function openRoulette(doc, collectionId, trigger) {
@@ -728,7 +1077,13 @@ function startGameRoulette(fontBase64 = "") {
         currentDialog.get(doc)?.close();
 
         const dialog = element(doc, 'dialog', 'gr-dialog');
-        if (trigger.classList.contains('gr-enhanced-trigger')) dialog.classList.add('gr-enhanced');
+        const enhanced = trigger.classList.contains('gr-enhanced-trigger');
+        if (enhanced) dialog.classList.add('gr-enhanced');
+        const theme = view.getComputedStyle(doc.body);
+        const spaceTheme = !enhanced && Boolean(theme.getPropertyValue('--st-background').trim());
+        dialog.toggleAttribute('data-space-theme', spaceTheme);
+        dialog.toggleAttribute('data-darker-banner-color', enhanced ||
+            (!theme.getPropertyValue('--gd-glass').trim() && !spaceTheme));
         dialog.setAttribute('aria-labelledby', 'gr-title');
         const head = element(doc, 'header', 'gr-head');
         const titles = element(doc, 'div');
@@ -751,9 +1106,36 @@ function startGameRoulette(fontBase64 = "") {
             picker.append(chooser);
             head.append(picker);
         }
-        const close = element(doc, 'button', 'gr-close', '×');
+        const quickToggle = element(doc, 'button', 'gr-header-icon gr-quick-toggle');
+        const arrow = element(doc, 'span', 'gr-quick-arrow');
+        arrow.setAttribute('aria-hidden', 'true');
+        quickToggle.append(arrow);
+        quickToggle.setAttribute('aria-label', 'Quick settings');
+        quickToggle.setAttribute('aria-expanded', 'false');
+        quickToggle.setAttribute('aria-controls', 'gr-quick-menu');
+        const quickMenu = element(doc, 'section', 'gr-quick-menu');
+        quickMenu.id = 'gr-quick-menu';
+        quickMenu.hidden = true;
+        quickMenu.setAttribute('aria-label', 'Quick settings');
+        quickMenu.append(element(doc, 'h3', '', 'Quick settings'));
+        const quickInputs = new Map();
+        for (const [key, label] of quickSettings) {
+            const row = element(doc, 'label', '', label);
+            const input = element(doc, 'input');
+            input.type = 'checkbox';
+            input.setAttribute('role', 'switch');
+            input.checked = settings[key];
+            input.addEventListener('change', () => setOption(key, input.checked));
+            quickInputs.set(key, input);
+            row.append(input);
+            quickMenu.append(row);
+        }
+        const close = element(doc, 'button', 'gr-close gr-header-icon');
+        const closeMark = element(doc, 'span', 'gr-close-mark');
+        closeMark.setAttribute('aria-hidden', 'true');
+        close.append(closeMark);
         close.setAttribute('aria-label', 'Close Game Roulette');
-        head.append(close);
+        head.append(quickToggle, close, quickMenu);
 
         const field = element(doc, 'div', 'gr-field');
         field.setAttribute('aria-hidden', 'true');
@@ -761,7 +1143,10 @@ function startGameRoulette(fontBase64 = "") {
         const track = element(doc, 'div', 'gr-track');
         const empty = element(doc, 'div', 'gr-empty', 'No eligible games in this collection');
         reel.append(track);
-        field.append(reel, element(doc, 'div', 'gr-pointer'), empty);
+        const outline = element(doc, 'div', 'gr-card-outline');
+        outline.append(element(doc, 'span'));
+        outline.hidden = true;
+        field.append(reel, outline, element(doc, 'div', 'gr-pointer'), empty);
 
         const footer = element(doc, 'footer', 'gr-footer');
         const outcome = element(doc, 'div', 'gr-outcome');
@@ -769,8 +1154,28 @@ function startGameRoulette(fontBase64 = "") {
         const result = element(doc, 'p', 'gr-result');
         const times = element(doc, 'p', 'gr-times');
         times.hidden = true;
-        outcome.append(result, times);
+        outcome.append(result);
+        const metrics = element(doc, 'div', 'gr-metrics');
+        const achievements = element(doc, 'span', 'gr-achievements');
+        achievements.hidden = true;
+        const trophy = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        trophy.setAttribute('viewBox', '0 0 20 20');
+        trophy.setAttribute('aria-hidden', 'true');
+        const trophyOutline = doc.createElementNS(trophy.namespaceURI, 'path');
+        trophyOutline.setAttribute('d', 'M5.5 3h9v4a4.5 4.5 0 0 1-9 0V3Zm0 1.5H2.75V6A3.5 3.5 0 0 0 6 9.5m8.5-5h2.75V6A3.5 3.5 0 0 1 14 9.5M10 11.5V16m-3.5 1h7');
+        trophyOutline.setAttribute('fill', 'none');
+        trophyOutline.setAttribute('stroke', 'currentColor');
+        trophyOutline.setAttribute('stroke-width', '1.25');
+        trophyOutline.setAttribute('stroke-linecap', 'round');
+        trophyOutline.setAttribute('stroke-linejoin', 'round');
+        trophy.append(trophyOutline);
+        const achievementCount = element(doc, 'span', 'gr-achievement-count');
+        achievements.append(trophy, achievementCount);
+        metrics.append(times, achievements);
         const filters = element(doc, 'div', 'gr-filters');
+        filters.setAttribute('role', 'group');
+        filters.setAttribute('aria-label', 'Game filters');
+        quickMenu.append(filters);
         function addFilter(text) {
             const label = element(doc, 'label', 'gr-filter');
             const checkbox = element(doc, 'input');
@@ -785,18 +1190,63 @@ function startGameRoulette(fontBase64 = "") {
         const neverPlayed = addFilter('Never played');
         installed.checked = settings.installed;
         neverPlayed.checked = settings.neverPlayed;
-        const nativeButton = 'DialogButton _DialogLayout cXzBZxhPBl7fZs9LODEnc R7OZbuJa9H3NPk-5gy3Is';
-        const open = element(doc, 'button', nativeButton, 'Open game page');
-        const spin = element(doc, 'button', nativeButton + ' Primary gr-spin', 'Spin');
+        const timeFilter = element(doc, 'fieldset', 'gr-time-filter');
+        const timeSlider = element(doc, 'input');
+        timeSlider.type = 'range';
+        timeSlider.min = '0';
+        timeSlider.max = String(timeLimits.length - 1);
+        timeSlider.step = '1';
+        timeSlider.id = 'gr-main-story-limit';
+        timeSlider.value = timeLimits[settings.mainStoryLimit] === undefined ? timeSlider.max : String(settings.mainStoryLimit);
+        const timeLabel = element(doc, 'label', '', 'Main Story');
+        timeLabel.htmlFor = timeSlider.id;
+        const timeValue = element(doc, 'output');
+        timeLabel.append(timeValue);
+        const timeTicks = element(doc, 'div', 'gr-time-ticks');
+        timeTicks.setAttribute('aria-hidden', 'true');
+        timeTicks.append(...['5 h', '10 h', '20 h', 'Any length'].map(label => element(doc, 'span', '', label)));
+        const timeStatus = element(doc, 'p', 'gr-time-status');
+        timeStatus.setAttribute('role', 'status');
+        timeFilter.append(timeLabel, timeSlider, timeTicks, timeStatus);
+        quickMenu.append(timeFilter);
+        const gameAction = element(doc, 'button', 'gr-action');
+        const spin = element(doc, 'button', 'gr-action gr-spin', 'Spin');
         const spinIcon = element(doc, 'span', 'gr-spin-icon');
         spinIcon.setAttribute('aria-hidden', 'true');
-        footer.append(outcome, filters, open, spin);
+        footer.append(outcome, metrics, gameAction, spin);
         dialog.append(head, field, footer);
-        doc.body.append(dialog);
+        // Isolate layout from host styles and keep reel updates outside library observers.
+        // Theme colors still inherit through the host.
+        const dialogHost = element(doc, 'div');
+        const root = dialogHost.attachShadow({mode: 'open'});
+        root.append(element(doc, 'style', '', styles), dialog);
+        doc.body.append(dialogHost);
 
         const drawnBySelection = new Map();
         let preparedSpin;
-        const selectionKey = () => JSON.stringify([collection.m_strId || collection.id || collection.m_strName, installed.checked, neverPlayed.checked]);
+        const chosenLimit = () => timeLimits[Number(timeSlider.value)];
+        const basePool = () => gamesIn(collection, installed.checked, neverPlayed.checked);
+        const timeMatches = game => (mainStoryHours(game) ?? Infinity) <= chosenLimit();
+        const spinPool = () => chosenLimit() === Infinity ? basePool() : basePool().filter(timeMatches);
+        const selectionKey = () => JSON.stringify([collection.m_strId || collection.id || collection.m_strName, installed.checked, neverPlayed.checked, timeSlider.value]);
+        let timeScan;
+        function renderTimeFilter() {
+            const limit = chosenLimit();
+            const active = limit !== Infinity;
+            timeValue.textContent = active ? 'Up to ' + limit + ' h' : 'Any length';
+            timeSlider.setAttribute('aria-valuetext', timeValue.textContent);
+            quickToggle.toggleAttribute('data-time-filter', active);
+            timeStatus.hidden = !active;
+            if (!active) return;
+            if (timeScan) {
+                const progress = 'Checking playtimes… ' + timeScan.checked + '/' + timeScan.total;
+                timeStatus.textContent = progress;
+                subtitle.textContent = progress;
+                return;
+            }
+            const unknown = basePool().filter(game => mainStoryHours(game) === undefined).length;
+            timeStatus.textContent = spinPool().length + ' games match · ' + unknown + ' without an estimate';
+        }
         const prepareSpin = games => {
             preparedSpin = undefined;
             if (!settings.hltb || !games.length) return;
@@ -807,10 +1257,11 @@ function startGameRoulette(fontBase64 = "") {
             const game = random(eligible);
             preparedSpin = {
                 selection, game, eligibleIds: new Set(eligible.map(item => item.appid)),
-                request: getCompletionTimes(game),
+                request: checkedPlaytimes.has(Number(game.appid)) ? undefined : getCompletionTimes(game),
             };
         };
         let winner = null;
+        let refreshWinnerOption;
         const clearWinnerArt = () => {
             delete footer.dataset.winnerBanner;
             footer.style.removeProperty('--gr-winner-art');
@@ -823,69 +1274,158 @@ function startGameRoulette(fontBase64 = "") {
             times.hidden = true;
             times.replaceChildren();
         };
-        let landingOffset = 0;
         let motion;
         let audio;
-        const draw = games => {
-            track.style.transform = '';
-            track.replaceChildren(...games.map(game => makeCard(doc, game)));
+        let centered;
+        let outlineLeft = 0;
+        const snapPixel = value => {
+            const scale = view.devicePixelRatio || 1;
+            return Math.round(value * scale) / scale;
         };
-        const updateCardDepth = () => {
-            const [first, second] = track.children;
-            const viewport = reel.getBoundingClientRect();
-            if (!first || !viewport.width) return;
-            const trackBounds = track.getBoundingClientRect();
-            const zoom = trackBounds.width / track.offsetWidth;
-            const width = first.offsetWidth * zoom;
-            const step = second ? (second.offsetLeft - first.offsetLeft) * zoom : width;
-            const firstCenter = trackBounds.left + first.offsetLeft * zoom + width / 2;
-            const viewportCenter = viewport.left + viewport.width / 2;
-            for (const [index, card] of Array.from(track.children).entries()) {
-                const distance = Math.abs(firstCenter + step * index - viewportCenter) / viewport.width;
-                const edge = Math.max(0, Math.min(1, (distance - .30) / .20));
-                const falloff = edge * edge * (3 - 2 * edge);
-                const scale = (1 - falloff * .0125).toFixed(4);
-                if (card.style.getPropertyValue('--gr-card-scale') !== scale) card.style.setProperty('--gr-card-scale', scale);
+        const measureOutline = box => {
+            if (!centered) return;
+            const cardWidth = box?.width ?? centered.offsetWidth;
+            const width = snapPixel(cardWidth * 1.03);
+            const height = snapPixel((box?.height ?? centered.offsetHeight) * 1.03);
+            outlineLeft = (box?.left ?? centered.offsetLeft) + (cardWidth - width) / 2;
+            const inlineSize = width + 'px';
+            const blockSize = height + 'px';
+            if (outline.style.inlineSize !== inlineSize) outline.style.inlineSize = inlineSize;
+            if (outline.style.blockSize !== blockSize) outline.style.blockSize = blockSize;
+        };
+        const placeReel = (x, fixedOutlineX) => {
+            translateTrack(track, x);
+            if (centered) {
+                const outlineX = x + outlineLeft;
+                translateTrack(outline, fixedOutlineX === undefined ? outlineX : snapPixel(fixedOutlineX + outlineLeft));
             }
         };
-        const center = card => reel.clientWidth / 2 - card.offsetLeft - card.offsetWidth / 2;
-        const place = (target, offset = 0) => 'translateX(' + (center(target) + offset * target.offsetWidth) + 'px)';
-        const centerPreview = () => {
-            const initial = track.children[Math.min(3, track.children.length - 1)];
-            if (!initial) return;
-            track.style.transform = track.offsetWidth <= reel.clientWidth
-                ? 'translateX(' + (reel.clientWidth - track.offsetWidth) / 2 + 'px)'
-                : place(initial);
+        const highlight = (card, box) => {
+            if (centered === card) return;
+            centered?.classList.remove('is-center');
+            centered = card;
+            centered?.classList.add('is-center');
+            track.toggleAttribute('data-highlight', Boolean(card));
+            outline.hidden = !card;
+            measureOutline(box);
         };
-        const reset = () => {
-            landingOffset = 0;
+        const draw = (games, spinningWinnerIndex = -1) => {
+            highlight(null);
+            // Keep the same image filter on this set of cards through the stop.
+            track.toggleAttribute('data-spin-cards', spinningWinnerIndex >= 0);
+            track.style.transform = '';
+            track.replaceChildren(...games.map((game, index) => makeCard(doc, game, index === spinningWinnerIndex)));
+        };
+        const position = card => reel.clientWidth / 2 - card.offsetLeft - card.offsetWidth / 2;
+        const landingPosition = card => snapPixel(position(card));
+        const centerPreview = () => {
+            const fits = track.offsetWidth <= reel.clientWidth;
+            const initial = track.children[fits ? Math.floor(track.children.length / 2) : Math.min(3, track.children.length - 1)];
+            if (!initial) return;
+            highlight(initial);
+            placeReel(fits ? (reel.clientWidth - track.offsetWidth) / 2 : position(initial));
+        };
+        const reset = (prepare = true) => {
             winner = null;
+            achievements.hidden = true;
+            refreshWinnerOption = undefined;
             clearTimes();
             clearWinnerArt();
             delete result.dataset.winner;
-            const games = gamesIn(collection, installed.checked, neverPlayed.checked);
-            subtitle.textContent = chooser ? '' : collectionName(collection);
-            open.hidden = true;
+            const games = timeScan ? [] : spinPool();
+            const preview = timeScan ? basePool() : games;
+            const countLabel = games.length ? games.length.toLocaleString('en-US') + ' games in pool' : '';
+            subtitle.textContent = timeScan ? 'Checking playtimes…' :
+                (chooser ? countLabel : (collectionName(collection) + (countLabel ? ' · ' + countLabel : '')));
+            gameAction.hidden = true;
             spin.textContent = 'Spin';
             spin.disabled = !games.length;
-            result.textContent = games.length ? 'Eligible games: ' + games.length.toLocaleString('en-US') : '';
-            empty.textContent = collection ? 'No eligible games in this collection' : 'No Steam collections available';
-            empty.hidden = Boolean(games.length);
-            reel.hidden = !games.length;
-            field.querySelector('.gr-pointer').hidden = !games.length;
-            draw(games.slice(0, 9));
+            result.textContent = '';
+            empty.textContent = timeScan ? 'Checking playtimes…' :
+                (collection ? 'No eligible games in this collection' : 'No Steam collections available');
+            empty.hidden = Boolean(preview.length);
+            reel.hidden = !preview.length;
+            field.querySelector('.gr-pointer').hidden = !preview.length;
+            draw(preview.slice(0, 9));
             centerPreview();
-            updateCardDepth();
-            prepareSpin(games);
+            renderTimeFilter();
+            if (prepare) prepareSpin(games);
         };
 
+        function updateTimePool(prepare = true) {
+            if (timeScan && timeScan.collection === collection && chosenLimit() !== Infinity) {
+                reset(false);
+                return;
+            }
+            timeScan = undefined;
+            const allGames = chosenLimit() === Infinity ? [] : gamesIn(collection);
+            const pending = allGames.filter(needsPlaytimeCheck);
+            if (!pending.length) {
+                reset(prepare);
+                return;
+            }
+            const scan = {collection, total: allGames.length, checked: allGames.length - pending.length};
+            timeScan = scan;
+            reset(false);
+            void (async () => {
+                for (const game of pending) {
+                    if (timeScan !== scan || !dialog.open) return;
+                    if (needsPlaytimeCheck(game)) {
+                        await getCompletionTimes(game, true);
+                    }
+                    if (timeScan !== scan || !dialog.open) return;
+                    scan.checked++;
+                    renderTimeFilter();
+                }
+                timeScan = undefined;
+                reset();
+            })();
+        }
+
+        const setQuickMenuOpen = open => {
+            quickToggle.setAttribute('aria-expanded', String(open));
+            quickMenu.hidden = !open;
+        };
+        quickToggle.addEventListener('click', () => setQuickMenuOpen(quickMenu.hidden));
+        dialog.addEventListener('click', event => {
+            if (!quickToggle.contains(event.target) && !quickMenu.contains(event.target)) setQuickMenuOpen(false);
+        });
+        dialog.addEventListener('cancel', event => {
+            if (quickMenu.hidden) return;
+            event.preventDefault();
+            setQuickMenuOpen(false);
+            quickToggle.focus();
+        });
+        const updateOptions = (key, value) => {
+            const input = quickInputs.get(key);
+            if (input) input.checked = value;
+            footer.toggleAttribute('data-hide-banner', !settings.winnerBanner);
+            footer.toggleAttribute('data-hide-rating', !settings.steamRating);
+            footer.toggleAttribute('data-hide-icon', settings.hideWinnerIcon);
+            footer.toggleAttribute('data-hide-achievements', settings.hideAchievements);
+            if (key === 'hltb' && !value) clearTimes();
+            else if (key) refreshWinnerOption?.(key);
+        };
+        const positionDialog = () => {
+            dialog.removeAttribute('data-positioned');
+            const pixelRatio = view.devicePixelRatio || 1;
+            const top = Math.round(dialog.getBoundingClientRect().top * pixelRatio) / pixelRatio;
+            dialog.style.setProperty('--gr-dialog-top', Math.max(0, top) + 'px');
+            dialog.setAttribute('data-positioned', '');
+        };
+        updateOptions();
+        settingChanges.add(updateOptions);
+        view.addEventListener('resize', positionDialog);
         close.addEventListener('click', () => dialog.close());
         dialog.addEventListener('close', () => {
+            timeScan = undefined;
+            settingChanges.delete(updateOptions);
+            view.removeEventListener('resize', positionDialog);
             clearTimes();
             motion?.cancel();
             if (audio) void audio.close().catch(() => {});
             resize?.disconnect();
-            dialog.remove();
+            dialogHost.remove();
             if (currentDialog.get(doc) === dialog) currentDialog.delete(doc);
             if (trigger.isConnected) trigger.focus({preventScroll: true});
         });
@@ -893,7 +1433,12 @@ function startGameRoulette(fontBase64 = "") {
             settings.installed = installed.checked;
             settings.neverPlayed = neverPlayed.checked;
             saveSettings();
-            reset();
+            updateTimePool();
+        });
+        timeSlider.addEventListener('change', () => {
+            settings.mainStoryLimit = Number(timeSlider.value);
+            saveSettings();
+            updateTimePool();
         });
         chooser?.addEventListener('change', () => {
             collection = choices.find(choice => choice.m_strId === chooser.value);
@@ -901,17 +1446,39 @@ function startGameRoulette(fontBase64 = "") {
                 settings.collectionId = collection.m_strId;
                 saveSettings();
             }
-            reset();
+            updateTimePool();
         });
-        open.addEventListener('click', () => {
+        gameAction.addEventListener('click', async () => {
             if (!winner) return;
-            const appid = winner.appid;
+            const {appid, installed} = winner;
+            if (!installed) {
+                const installs = window.SteamClient?.Installs;
+                if (installs?.OpenInstallWizard) {
+                    gameAction.disabled = true;
+                    try {
+                        await installs.OpenInstallWizard([Number(appid)], '0');
+                        dialog.close();
+                        return;
+                    } catch {
+                        gameAction.disabled = false;
+                    }
+                }
+                dialog.close();
+                if (window.SteamUIStore?.Navigate) window.SteamUIStore.Navigate('/library/app/' + appid);
+                else view.location.href = 'steam://install/' + appid;
+                return;
+            }
             dialog.close();
-            window.SteamUIStore.Navigate('/library/app/' + appid);
+            if (window.SteamClient?.Apps?.RunGame) {
+                window.SteamClient.Apps.RunGame(String(appid), '', -1, 100);
+            } else {
+                window.open('steam://rungameid/' + appid);
+            }
         });
 
-        spin.addEventListener('click', async () => {
-            const games = gamesIn(collection, installed.checked, neverPlayed.checked);
+        const runSpin = async (restored, restoreFocus = false) => {
+            if (timeScan) return;
+            const games = spinPool();
             if (!games.length) { reset(); return; }
             const selection = selectionKey();
             let drawn = drawnBySelection.get(selection);
@@ -924,112 +1491,120 @@ function startGameRoulette(fontBase64 = "") {
                 drawn.clear();
                 eligible = games;
             }
-            const prepared = settings.hltb && preparedSpin?.selection === selection
+            const prepared = !restored && settings.hltb && preparedSpin?.selection === selection
                 && preparedSpin.eligibleIds.size === eligible.length
                 && eligible.every(game => preparedSpin.eligibleIds.has(game.appid)) ? preparedSpin : undefined;
             preparedSpin = undefined;
-            const selected = prepared ? eligible.find(game => game.appid === prepared.game.appid) : random(eligible);
+            const selected = restored ?? (prepared ? eligible.find(game => game.appid === prepared.game.appid) : random(eligible));
             const request = settings.hltb ? prepared?.request ?? getCompletionTimes(selected) : undefined;
-            const ratingRequest = settings.steamRating ? getSteamRating(selected) : undefined;
-            const bannerRequest = settings.winnerBanner ? loadArtwork(doc, selected, 'banner') : undefined;
+            const achievementRequest = getAchievementCount(selected);
+            let ratingRequest = settings.steamRating ? getSteamRating(selected) : undefined;
+            let bannerRequest = settings.winnerBanner ? loadArtwork(doc, selected, 'banner') : undefined;
             const logoRequest = showLegacyWinnerLogo && settings.winnerLogo ? loadArtwork(doc, selected, 'logo') : undefined;
-            const iconRequest = !logoRequest && !settings.hideWinnerIcon ? loadArtwork(doc, selected, 'icon') : undefined;
+            let iconRequest = !logoRequest && !settings.hideWinnerIcon ? loadArtwork(doc, selected, 'icon') : undefined;
+            const hasPreviousResult = Boolean(winner);
             winner = null;
+            achievements.hidden = true;
+            refreshWinnerOption = undefined;
             clearTimes();
             clearWinnerArt();
+            delete result.dataset.winner;
             spin.disabled = true;
+            timeFilter.disabled = true;
             installed.disabled = true;
             neverPlayed.disabled = true;
             if (chooser) chooser.disabled = true;
-            open.hidden = true;
-            delete result.dataset.winner;
+            gameAction.hidden = true;
             result.textContent = 'Spinning…';
 
             const reduced = doc.defaultView.matchMedia('(prefers-reduced-motion: reduce)').matches;
-            const duration = reduced || games.length === 1 ? 0 : nextSpinDuration();
-            const travel = Math.round(duration / 240);
-            const previousCard = duration ? track.querySelector('.gr-winner') : null;
-            let firstIndex = 3;
-            let prefixIds = [];
-            if (previousCard) {
-                // Keep the visible covers and reuse the exact stopping point of the last roll.
-                const before = Array.from(track.children);
-                const previousIndex = before.indexOf(previousCard);
-                const pruneCount = Math.max(0, previousIndex - 6);
-                before.slice(0, pruneCount).forEach(card => card.remove());
-                firstIndex = previousIndex - pruneCount;
-                prefixIds = before.slice(pruneCount).map(card => card.dataset.appid);
+            const duration = restored || reduced || games.length === 1 ? 0 : nextSpinDuration();
+            const firstIndex = 4;
+            const cardsPerSecond = 6;
+            const winnerIndex = firstIndex + Math.round(duration / 1000 * cardsPerSecond);
+            const startGame = games.find(game => String(game.appid) === centered?.dataset.appid) || selected;
+            let previousCenterX;
+            if (duration && hasPreviousResult && centered?.classList.contains('gr-winner')) {
+                const oldCards = Array.from(track.children);
+                const centerIndex = oldCards.indexOf(centered);
+                const visibleCards = oldCards.slice(centerIndex - firstIndex, centerIndex + firstIndex + 1);
+                const byId = new Map(games.map(game => [String(game.appid), game]));
+                const leadingGames = visibleCards.map(card => byId.get(card.dataset.appid));
+                if (leadingGames.length === 2 * firstIndex + 1 && leadingGames.every(Boolean)) {
+                    previousCenterX = centered.offsetLeft + new view.DOMMatrixReadOnly(track.style.transform).m41;
+                    centered.classList.remove('gr-winner');
+                    oldCards.slice(0, centerIndex - firstIndex).forEach(card => card.remove());
+                    oldCards.slice(centerIndex + firstIndex + 1).forEach(card => card.remove());
+                    const cards = buildSpinCards(games, startGame, selected, firstIndex, winnerIndex, leadingGames);
+                    track.append(...cards.slice(visibleCards.length).map((game, index) =>
+                        makeCard(doc, game, index + visibleCards.length === winnerIndex)));
+                    measureOutline();
+                }
             }
-            const {cards, winnerIndex} = buildSpinCards(games, selected, prefixIds, firstIndex + travel);
-            if (previousCard) {
-                track.append(...cards.map(game => makeCard(doc, game)));
-                previousCard.classList.remove('gr-winner');
-            } else {
-                draw(cards);
+            if (previousCenterX === undefined) {
+                draw(buildSpinCards(games, startGame, selected, firstIndex, winnerIndex), duration ? winnerIndex : -1);
             }
-            const start = place(track.children[firstIndex], previousCard ? landingOffset : 0);
+            const firstCard = track.children[firstIndex];
+            const startX = previousCenterX === undefined ? position(firstCard) : previousCenterX - firstCard.offsetLeft;
             const winningCard = track.children[winnerIndex];
-            // Keep the pointer inside the chosen card, even on close finishes.
-            const landing = duration ? Math.random() : 0.5;
-            landingOffset = landing < 0.15 ? -0.45 : landing > 0.85 ? 0.45 : 0;
-            const finish = place(winningCard, landingOffset);
-            track.style.transform = finish;
-            timingRequest = request;
+            const endX = landingPosition(winningCard);
+            const landingWidth = reel.clientWidth;
+            if (!restored && settings.sound) {
+                try {
+                    const AudioContext = view.AudioContext || view.webkitAudioContext;
+                    if (AudioContext) audio ||= new AudioContext();
+                    if (audio?.state === 'suspended') void audio.resume().catch(() => {});
+                } catch {}
+            }
             if (duration) {
-                reel.dataset.spinning = '';
-                motion = track.animate([{transform: start}, {transform: finish}], {
-                    duration, easing: 'cubic-bezier(.22,.30,.64,.94)'
-                });
-                let depthFrame;
-                const animateDepth = () => {
-                    updateCardDepth();
-                    if (motion.playState === 'running') depthFrame = view.requestAnimationFrame(animateDepth);
-                };
-                animateDepth();
-                if (settings.sound) {
-                    try {
-                        audio ||= new doc.defaultView.AudioContext();
-                        if (audio.state === 'suspended') void audio.resume().catch(() => {});
-                    } catch {}
-                }
-                const stopSound = watchReelSound(doc.defaultView, reel, track, settings.sound ? audio : null);
-                try { await motion.finished; } catch { return; } finally {
-                    delete reel.dataset.spinning;
-                    view.cancelAnimationFrame(depthFrame);
-                    stopSound();
-                }
+                outline.classList.remove('is-settling');
+                field.setAttribute('data-spinning', '');
+                highlight(firstCard);
+                placeReel(startX);
+                motion = animateReel({view, track, reel, startX, endX, duration, firstIndex, winningCard, outline, highlight, placeReel, audio});
+                const completed = await motion.finished;
+                motion = undefined;
+                field.removeAttribute('data-spinning');
+                if (!completed) return;
             }
             if (!dialog.open) return;
-            track.style.transform = place(winningCard, landingOffset);
+            const finalX = reel.clientWidth === landingWidth ? endX : landingPosition(winningCard);
+            highlight(winningCard);
+            if (!duration || finalX !== endX) placeReel(finalX, finalX);
             winningCard.classList.add('gr-winner');
-            updateCardDepth();
+            if (restored) winningCard.classList.add('gr-restored');
+            else playSoftTone(audio, 235, 0.055, 0.011);
             const showArt = (image, banner) => {
                 if (!image || !dialog.open || !track.contains(winningCard) || !winningCard.classList.contains('gr-winner')) return;
-                if (banner ? !settings.winnerBanner : footer.hasAttribute('data-winner-banner')) return;
+                if (!banner && footer.hasAttribute('data-winner-banner')) return;
                 footer.toggleAttribute('data-winner-banner', banner);
                 footer.style.setProperty('--gr-winner-art', 'url(' + JSON.stringify(image.src) + ')');
             };
             void loadArtwork(doc, selected).then(cover => showArt(cover, false));
-            void bannerRequest?.then(banner => showArt(banner, true));
-            if (duration) playSpinTone(audio, true);
             winner = selected;
             drawn.add(selected.appid);
+            if (!restored) {
+                lastWinnerBySelection.delete(selection);
+                lastWinnerBySelection.set(selection, selected.appid);
+                if (lastWinnerBySelection.size > 64) lastWinnerBySelection.delete(lastWinnerBySelection.keys().next().value);
+            }
             result.dataset.winner = '';
-            const name = element(doc, 'span', 'gr-winner-name');
+            const appid = Number(selected.appid);
+            const hasStorePage = selected.app_type === 1 && Number.isInteger(appid) && appid > 0 && appid < 0x80000000;
+            const name = element(doc, hasStorePage ? 'a' : 'span', 'gr-winner-name');
+            if (hasStorePage) {
+                name.href = 'steam://store/' + appid;
+                name.addEventListener('click', () => dialog.close());
+            }
             showWinnerTitle(doc, result, name, selected.display_name);
             const isCurrentWinner = () => dialog.open && winner === selected &&
                 track.contains(winningCard) && winningCard.classList.contains('gr-winner');
-            void ratingRequest?.then(rating => {
-                if (rating && settings.steamRating && isCurrentWinner()) {
-                    name.append(reviewRatingBadge(doc, rating));
-                }
-            });
-            void iconRequest?.then(icon => {
-                if (!icon || settings.hideWinnerIcon || !isCurrentWinner()) return;
-                const image = icon.cloneNode();
-                image.className = 'gr-winner-icon';
-                image.alt = '';
-                result.prepend(image);
+            void achievementRequest.then(progress => {
+                if (!progress || !isCurrentWinner()) return;
+                const { unlocked, total } = progress;
+                achievementCount.textContent = unlocked + '/' + total;
+                achievements.title = unlocked + ' of ' + total + ' Steam achievements unlocked';
+                achievements.hidden = false;
             });
             void logoRequest?.then(logo => {
                 if (!logo || !settings.winnerLogo || !isCurrentWinner()) return;
@@ -1048,48 +1623,105 @@ function startGameRoulette(fontBase64 = "") {
                 caption.append(...result.childNodes);
                 result.append(frame, caption);
             });
-            if (request) {
+            const showTimes = completionRequest => {
+                const token = {};
+                timingRequest = token;
                 times.replaceChildren(element(doc, 'span', 'gr-times-loading', 'Loading time…'));
                 times.hidden = false;
                 timingTimer = setTimeout(() => {
-                    if (!dialog.open || timingRequest !== request) return;
+                    if (!dialog.open || timingRequest !== token) return;
                     times.textContent = 'HLTB is taking longer than usual.';
                 }, 6000);
-                void request.then(completion => {
-                    if (!dialog.open || timingRequest !== request) return;
+                void completionRequest.then(completion => {
+                    if (!isCurrentWinner() || timingRequest !== token) return;
                     clearTimeout(timingTimer);
                     times.replaceChildren();
-                    const values = completion?.values ?? [];
-                    times.hidden = !values.length;
+                    const estimates = completion?.values ?? [];
+                    const values = estimates.some(([label]) => label === 'Main Story')
+                        ? estimates.filter(([label]) => label !== 'Main + Extras')
+                        : estimates;
+                    times.hidden = false;
+                    if (!values.length) times.textContent = 'HLTB time unavailable';
                     for (const [label, hours] of values) {
-                        const metric = element(doc, 'span', '', label);
-                        metric.append(' ', element(doc, 'strong', '', hours.toLocaleString('en-US', {maximumFractionDigits: 1}) + ' h'));
+                        const metric = element(doc, 'span');
+                        const text = element(doc, 'span', 'gr-metric-text', label);
+                        text.append(' ', element(doc, 'strong', '', hours.toLocaleString('en-US', {maximumFractionDigits: 1}) + ' h'));
+                        metric.append(text);
                         times.append(metric);
                     }
-                    if (settings.hltb) void completion?.refresh?.();
                 });
-            }
+            };
+            let bannerShown = false;
+            let ratingShown = false;
+            let iconShown = false;
+            refreshWinnerOption = key => {
+                if (key === 'hltb' && settings.hltb && !timingRequest) {
+                    showTimes(request ?? getCompletionTimes(selected));
+                }
+                if (key === 'winnerBanner' && settings.winnerBanner && !bannerShown) {
+                    bannerShown = true;
+                    bannerRequest ??= loadArtwork(doc, selected, 'banner');
+                    void bannerRequest.then(banner => showArt(banner, true));
+                }
+                if (key === 'steamRating' && settings.steamRating && !ratingShown) {
+                    ratingShown = true;
+                    ratingRequest ??= getSteamRating(selected);
+                    void ratingRequest.then(rating => {
+                        if (rating && isCurrentWinner()) name.append(reviewRatingBadge(doc, rating));
+                    });
+                }
+                if (key === 'hideWinnerIcon' && !settings.hideWinnerIcon && !iconShown && !logoRequest) {
+                    iconShown = true;
+                    iconRequest ??= loadArtwork(doc, selected, 'icon');
+                    void iconRequest.then(icon => {
+                        if (!icon || !isCurrentWinner()) return;
+                        const image = icon.cloneNode();
+                        image.className = 'gr-winner-icon';
+                        image.alt = '';
+                        result.prepend(image);
+                    });
+                }
+            };
+            for (const [key] of quickSettings) refreshWinnerOption(key);
             installed.disabled = false;
             neverPlayed.disabled = false;
+            timeFilter.disabled = false;
             if (chooser) chooser.disabled = false;
             spin.disabled = false;
             spin.replaceChildren(spinIcon, 'Spin again');
-            open.hidden = false;
-            spin.focus({preventScroll: true});
-            prepareSpin(gamesIn(collection, installed.checked, neverPlayed.checked));
-        });
+            if (selected.installed) {
+                const playIcon = element(doc, 'span', 'gr-play-icon', '▶');
+                playIcon.setAttribute('aria-hidden', 'true');
+                gameAction.replaceChildren(playIcon, 'Play');
+            } else {
+                gameAction.textContent = 'Install';
+            }
+            gameAction.disabled = false;
+            gameAction.hidden = false;
+            if (restoreFocus) spin.focus({preventScroll: true});
+            prepareSpin(spinPool());
+        };
+        spin.addEventListener('click', event => { void runSpin(undefined, event.detail === 0); });
         const resize = new doc.defaultView.ResizeObserver(() => {
-            if (!dialog.open || motion?.playState === "running") return;
+            if (!dialog.open || motion) return;
+            measureOutline();
             if (winner) {
                 const target = track.querySelector('.gr-winner');
-                if (target) track.style.transform = place(target, landingOffset);
+                if (target) {
+                    const x = landingPosition(target);
+                    placeReel(x, x);
+                }
             } else centerPreview();
-            updateCardDepth();
         });
         resize.observe(reel);
         currentDialog.set(doc, dialog);
         dialog.showModal();
-        reset();
+        const lastAppId = collection ? lastWinnerBySelection.get(selectionKey()) : undefined;
+        const restored = lastAppId === undefined ? undefined
+            : spinPool().find(game => game.appid === lastAppId);
+        updateTimePool(!restored);
+        if (restored && !timeScan) void runSpin(restored);
+        positionDialog();
         (spin.disabled ? close : spin).focus();
     }
 
@@ -1172,14 +1804,15 @@ function startGameRoulette(fontBase64 = "") {
     const h = react.createElement;
     function SettingsToggle({name, label, description}) {
         const [value, setValue] = react.useState(settings[name]);
+        react.useEffect(() => {
+            const update = (key, next) => { if (key === name) setValue(next); };
+            settingChanges.add(update);
+            return () => settingChanges.delete(update);
+        }, [name]);
         return h(api.Field, {label, description, bottomSeparator: 'standard', focusable: true},
             h(api.Toggle, {
                 value,
-                onChange(next) {
-                    settings[name] = next;
-                    setValue(next);
-                    saveSettings();
-                },
+                onChange: next => setOption(name, next),
             })
         );
     }
@@ -1188,7 +1821,7 @@ function startGameRoulette(fontBase64 = "") {
         title: 'Game Roulette',
         icon: h(api.IconsModule.Settings),
         content: h(react.Fragment, null,
-            h(SettingsToggle, {name: 'hltb', label: 'HLTB Support', description: 'Show Main Story and 100% times from the HLTB plugin.'}),
+            h(SettingsToggle, {name: 'hltb', label: 'HLTB Support', description: 'Show HowLongToBeat estimates, including Main + Extras when Main Story is unavailable.'}),
             h(SettingsToggle, {name: 'sound', label: 'Sound', description: 'Play sounds during the spin and when a game is picked.'}),
             h(SettingsToggle, {name: 'winnerBanner', label: 'Winner Banner', description: 'Show the winning game’s banner behind the result.'}),
             h(SettingsToggle, {name: 'steamRating', label: 'Steam Review Rating', description: 'Show a star and arc beside the winner. The arc shows the share of positive Steam reviews. Hover for the exact percentage and review count.'}),
