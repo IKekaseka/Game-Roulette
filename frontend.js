@@ -34,6 +34,10 @@ function startGameRoulette(fontBase64 = "") {
     const lastWinnerBySelection = new Map();
     const soundtrackCollectionId = 'type-music';
     const coverCache = new WeakMap();
+    const pendingCardArtwork = new WeakMap();
+    const tickPeakGain = 0.013;
+    const finishPeakGain = 0.011;
+    const outputGain = 10 ** (6 / 20);
     const pendingArtDetails = new Map();
     const reviewCache = new Map();
 
@@ -315,17 +319,20 @@ function startGameRoulette(fontBase64 = "") {
             inset: 0;
             z-index: -2;
             background: var(--gr-winner-art) center 52% / cover no-repeat;
-            filter: saturate(1.18); opacity: 1; mask-image: none;
+            filter: saturate(1.32); opacity: 1; mask-image: none;
         }
         .gr-footer[data-winner-banner]:not([data-hide-banner])::after {
             content: ''; position: absolute; z-index: -1; pointer-events: none; inset: 0;
             background:
                 linear-gradient(90deg, var(--gr-banner-shade),
                     color-mix(in srgb, var(--gr-banner-shade) 93%, transparent) 17%,
-                    color-mix(in srgb, var(--gr-banner-shade) 32%, transparent) 56%,
+                    color-mix(in srgb, var(--gr-banner-shade) 14%, transparent) 50%,
+                    color-mix(in srgb, var(--gr-banner-shade) 14%, transparent) 63%,
                     color-mix(in srgb, var(--gr-banner-shade) 75%, transparent) 85%, var(--gr-banner-shade)),
                 linear-gradient(0deg, var(--gr-banner-shade),
-                    color-mix(in srgb, var(--gr-banner-shade) 25%, transparent) 75%);
+                    color-mix(in srgb, var(--gr-banner-shade) 60%, transparent) 28%,
+                    color-mix(in srgb, var(--gr-banner-shade) 15%, transparent) 50%,
+                    color-mix(in srgb, var(--gr-banner-shade) 10%, transparent) 75%);
         }
         .gr-dialog[data-darker-banner-color] {
             --gr-banner-shade: color-mix(in srgb, var(--gr-surface) 35%, black);
@@ -910,7 +917,7 @@ function startGameRoulette(fontBase64 = "") {
         return cards;
     }
 
-    function makeCard(doc, game, prepareSharpCover) {
+    function makeCard(doc, game, prepareSharpCover, deferArtwork = false) {
         const card = element(doc, 'figure', 'gr-card');
         card.dataset.appid = String(game.appid);
         const art = element(doc, 'div', 'gr-card-art');
@@ -919,7 +926,7 @@ function startGameRoulette(fontBase64 = "") {
         label.append(element(doc, 'b', '', initial.toUpperCase()), element(doc, 'span', 'gr-cover-title', game.display_name));
         art.append(label);
         card.append(art);
-        void loadArtwork(doc, game).then(cover => {
+        const loadCover = () => void loadArtwork(doc, game).then(cover => {
             if (!cover || !card.isConnected) return;
             const image = cover.cloneNode();
             image.alt = '';
@@ -933,20 +940,27 @@ function startGameRoulette(fontBase64 = "") {
                 art.append(sharpLayer);
             }
         });
+        if (deferArtwork) pendingCardArtwork.set(card, loadCover);
+        else loadCover();
         return card;
     }
 
-    function playSoftTone(audio, frequency, duration, peak) {
-        if (!settings.sound || audio?.state !== 'running') return;
-        const now = audio.currentTime;
-        const osc = audio.createOscillator();
-        const gain = audio.createGain();
+    function playSoftTone(audio, frequency, duration, peak, offset = 0) {
+        if (!settings.sound || audio?.context.state !== 'running') return;
+        const {context, output} = audio;
+        // Schedule ahead of the audio render quantum.
+        const now = context.currentTime + .020 + offset;
+        const osc = context.createOscillator();
+        const gain = context.createGain();
         osc.type = 'sine';
         osc.frequency.setValueAtTime(frequency, now);
-        gain.gain.setValueAtTime(0.001, now);
-        gain.gain.linearRampToValueAtTime(peak, now + Math.min(0.012, duration / 5));
+        const attack = Math.max(.008, Math.min(.012, duration / 5));
+        const attackCurve = Float32Array.from({length: 33}, (_, index) =>
+            peak * (1 - Math.cos(Math.PI * index / 32)) / 2);
+        gain.gain.setValueCurveAtTime(attackCurve, now, attack);
         gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-        osc.connect(gain).connect(audio.destination);
+        gain.gain.linearRampToValueAtTime(0, now + duration + 0.004);
+        osc.connect(gain).connect(output);
         osc.start(now);
         osc.stop(now + duration + 0.004);
     }
@@ -979,6 +993,19 @@ function startGameRoulette(fontBase64 = "") {
         const rampEnd = Math.min(360, duration);
         let startTime;
         let lastCenterIndex = firstIndex;
+        let nextArtworkIndex = 0;
+        const prefetchArtwork = centerIndex => {
+            // Load covers ahead of the pointer without starting the whole reel at once.
+            const end = Math.min(totalCards, centerIndex + 13);
+            nextArtworkIndex = Math.max(nextArtworkIndex, centerIndex - firstIndex);
+            for (; nextArtworkIndex < end; nextArtworkIndex++) {
+                const card = track.children[nextArtworkIndex];
+                const loadCover = pendingCardArtwork.get(card);
+                pendingCardArtwork.delete(card);
+                loadCover?.();
+            }
+        };
+        prefetchArtwork(firstIndex);
         let lastTickTime = -Infinity;
         let lastX = startX;
         let sharpening = false;
@@ -992,9 +1019,7 @@ function startGameRoulette(fontBase64 = "") {
         let frameId;
         let complete;
         const finished = new Promise(resolve => { complete = resolve; });
-        const frame = now => {
-            startTime ??= now;
-            const elapsed = now - startTime;
+        const progressAt = elapsed => {
             const ramp = Math.min(elapsed / rampEnd, 1);
             // Ease into the existing trajectory and match its speed at the join.
             const t = Math.min(elapsed * ramp * (2 - ramp) / duration, 1);
@@ -1004,8 +1029,51 @@ function startGameRoulette(fontBase64 = "") {
                 const u = (1 - t) / tailTime;
                 remaining = (tailDistance / travel) * Math.pow(u, tailPower) / (1 + (brakingPower - tailPower) * (1 - u));
             }
-            const eased = 1 - remaining;
-            const x = t === 1 ? endX : startX + (endX - startX) * eased;
+            return {t, x: t === 1 ? endX : startX + (endX - startX) * (1 - remaining)};
+        };
+        // Keep the track moving independently of main-thread highlight and sound updates.
+        const segments = Math.ceil(duration / 16);
+        const positions = Array.from({length: segments + 1}, (_, index) =>
+            progressAt(duration * index / segments).x);
+        const centerAt = x => Math.round((stageCenter - x - firstCenter) / step);
+        const transformAt = x => 'translate3d(' + x + 'px, 0, 0)';
+        const keyframes = positions.map(x => ({transform: transformAt(x)}));
+        const outlineKeyframes = [];
+        const addOutlineFrame = (x, index, offset) => {
+            const box = cardBoxes[Math.max(0, Math.min(totalCards - 1, index))];
+            const width = Math.round(box.width * 1.03 / pixel) * pixel;
+            const left = box.left + (box.width - width) / 2;
+            outlineKeyframes.push({offset, transform: transformAt(x + left)});
+        };
+        let selectedIndex = centerAt(positions[0]);
+        addOutlineFrame(positions[0], selectedIndex, 0);
+        for (let index = 1; index <= segments; index++) {
+            const x = positions[index];
+            const previousX = positions[index - 1];
+            const nextIndex = centerAt(x);
+            // Duplicate the offset at each crossing to switch cards without interpolating the jump.
+            while (selectedIndex < nextIndex) {
+                const crossing = stageCenter - firstCenter - (selectedIndex + .5) * step;
+                const fraction = Math.max(0, Math.min(1, (crossing - previousX) / (x - previousX)));
+                const offset = (index - 1 + fraction) / segments;
+                addOutlineFrame(crossing, selectedIndex, offset);
+                addOutlineFrame(crossing, ++selectedIndex, offset);
+            }
+            addOutlineFrame(x, selectedIndex, index / segments);
+        }
+        let trackMotion;
+        let outlineMotion;
+        const frame = now => {
+            if (startTime === undefined) {
+                startTime = now;
+                if (typeof track.animate === 'function') {
+                    const timing = {duration, fill: 'both'};
+                    trackMotion = track.animate(keyframes, timing);
+                    outlineMotion = outline.animate(outlineKeyframes, timing);
+                    trackMotion.startTime = outlineMotion.startTime = now;
+                }
+            }
+            const {t, x} = progressAt(now - startTime);
             if (!sharpening && Math.abs(endX - x) <= sharpnessThreshold) {
                 sharpening = true;
                 winningCard.classList.add('gr-cover-settling');
@@ -1015,33 +1083,41 @@ function startGameRoulette(fontBase64 = "") {
                 outline.style.setProperty('--gr-glow-opacity', String(glow));
                 lastGlow = glow;
             }
-            const centerIndex = Math.round((stageCenter - x - firstCenter) / step);
+            const centerIndex = centerAt(x);
             if (centerIndex !== lastCenterIndex && centerIndex >= 0 && centerIndex < totalCards) {
                 lastCenterIndex = centerIndex;
+                prefetchArtwork(centerIndex);
                 highlight(track.children[centerIndex], cardBoxes[centerIndex]);
                 outline.classList.toggle('is-settling', centerIndex === winnerIndex && t < 1);
                 if (t < 1 && now - lastTickTime >= 40) {
                     const cardsLeft = winnerIndex - centerIndex;
                     if (cardsLeft >= 1 && cardsLeft <= 3) {
-                        playSoftTone(audio, 260 + 20 * cardsLeft, 0.041 - 0.003 * cardsLeft, 0.013);
+                        playSoftTone(audio, 650, 0.041 - 0.003 * cardsLeft, tickPeakGain);
                     } else {
-                        playSoftTone(audio, cardsLeft === 0 ? 270 : 325, 0.026, 0.013);
+                        playSoftTone(audio, 650, 0.026, tickPeakGain);
                     }
                     lastTickTime = now;
                 }
             }
-            if (x !== lastX) {
+            if (!trackMotion && x !== lastX) {
                 placeReel(x, centerIndex === winnerIndex && Math.abs(endX - x) <= pixel ? endX : undefined);
                 lastX = x;
             }
             if (t < 1) frameId = view.requestAnimationFrame(frame);
-            else complete(true);
+            else {
+                placeReel(endX, endX);
+                trackMotion?.cancel();
+                outlineMotion?.cancel();
+                complete(true);
+            }
         };
         frameId = view.requestAnimationFrame(frame);
         return {
             finished,
             cancel() {
                 view.cancelAnimationFrame(frameId);
+                trackMotion?.cancel();
+                outlineMotion?.cancel();
                 complete(false);
             },
         };
@@ -1296,8 +1372,7 @@ function startGameRoulette(fontBase64 = "") {
         const placeReel = (x, fixedOutlineX) => {
             translateTrack(track, x);
             if (centered) {
-                const outlineX = x + outlineLeft;
-                translateTrack(outline, fixedOutlineX === undefined ? outlineX : snapPixel(fixedOutlineX + outlineLeft));
+                translateTrack(outline, fixedOutlineX === undefined ? x + outlineLeft : snapPixel(fixedOutlineX + outlineLeft));
             }
         };
         const highlight = (card, box) => {
@@ -1314,7 +1389,8 @@ function startGameRoulette(fontBase64 = "") {
             // Keep the same image filter on this set of cards through the stop.
             track.toggleAttribute('data-spin-cards', spinningWinnerIndex >= 0);
             track.style.transform = '';
-            track.replaceChildren(...games.map((game, index) => makeCard(doc, game, index === spinningWinnerIndex)));
+            track.replaceChildren(...games.map((game, index) =>
+                makeCard(doc, game, index === spinningWinnerIndex, spinningWinnerIndex >= 0)));
         };
         const position = card => reel.clientWidth / 2 - card.offsetLeft - card.offsetWidth / 2;
         const landingPosition = card => snapPixel(position(card));
@@ -1423,7 +1499,7 @@ function startGameRoulette(fontBase64 = "") {
             view.removeEventListener('resize', positionDialog);
             clearTimes();
             motion?.cancel();
-            if (audio) void audio.close().catch(() => {});
+            if (audio) void audio.context.close().catch(() => {});
             resize?.disconnect();
             dialogHost.remove();
             if (currentDialog.get(doc) === dialog) currentDialog.delete(doc);
@@ -1517,8 +1593,7 @@ function startGameRoulette(fontBase64 = "") {
             gameAction.hidden = true;
             result.textContent = 'Spinning…';
 
-            const reduced = doc.defaultView.matchMedia('(prefers-reduced-motion: reduce)').matches;
-            const duration = restored || reduced || games.length === 1 ? 0 : nextSpinDuration();
+            const duration = restored || games.length === 1 ? 0 : nextSpinDuration();
             const firstIndex = 4;
             const cardsPerSecond = 6;
             const winnerIndex = firstIndex + Math.round(duration / 1000 * cardsPerSecond);
@@ -1537,7 +1612,7 @@ function startGameRoulette(fontBase64 = "") {
                     oldCards.slice(centerIndex + firstIndex + 1).forEach(card => card.remove());
                     const cards = buildSpinCards(games, startGame, selected, firstIndex, winnerIndex, leadingGames);
                     track.append(...cards.slice(visibleCards.length).map((game, index) =>
-                        makeCard(doc, game, index + visibleCards.length === winnerIndex)));
+                        makeCard(doc, game, index + visibleCards.length === winnerIndex, true)));
                     measureOutline();
                 }
             }
@@ -1552,8 +1627,14 @@ function startGameRoulette(fontBase64 = "") {
             if (!restored && settings.sound) {
                 try {
                     const AudioContext = view.AudioContext || view.webkitAudioContext;
-                    if (AudioContext) audio ||= new AudioContext();
-                    if (audio?.state === 'suspended') void audio.resume().catch(() => {});
+                    if (AudioContext && !audio) {
+                        const context = new AudioContext();
+                        const output = context.createGain();
+                        output.gain.value = outputGain;
+                        output.connect(context.destination);
+                        audio = {context, output};
+                    }
+                    if (audio?.context.state === 'suspended') void audio.context.resume().catch(() => {});
                 } catch {}
             }
             if (duration) {
@@ -1573,7 +1654,10 @@ function startGameRoulette(fontBase64 = "") {
             if (!duration || finalX !== endX) placeReel(finalX, finalX);
             winningCard.classList.add('gr-winner');
             if (restored) winningCard.classList.add('gr-restored');
-            else playSoftTone(audio, 235, 0.055, 0.011);
+            else {
+                playSoftTone(audio, 520, .044, finishPeakGain);
+                playSoftTone(audio, 618, .064, .010, .052);
+            }
             const showArt = (image, banner) => {
                 if (!image || !dialog.open || !track.contains(winningCard) || !winningCard.classList.contains('gr-winner')) return;
                 if (!banner && footer.hasAttribute('data-winner-banner')) return;
