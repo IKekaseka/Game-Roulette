@@ -80,6 +80,16 @@ function startGameRoulette(fontBase64 = "") {
         .gr-trigger.gr-search-trigger:is(:hover, :focus-visible) {
             --gr-toolbar-highlight: color-mix(in srgb, currentColor 26%, transparent);
         }
+        .gr-trigger.gr-anchor-trigger {
+            flex: 0 0 30px; width: 30px; height: 30px; align-self: center;
+            border-radius: 6px; background: transparent;
+            color: var(--gr-anchor-color, inherit);
+            -webkit-app-region: no-drag;
+        }
+        .gr-trigger.gr-anchor-trigger:is(:hover, :focus-visible) {
+            background: color-mix(in srgb, currentColor 12%, transparent);
+        }
+        .gr-trigger.gr-footer-trigger { position: absolute; z-index: 1; }
         .SearchInput:has(+ .gr-search-trigger) { min-width: 0; }
         .gr-search-trigger .gr-glyph { opacity: 1; }
         .gr-search-trigger .gr-glyph::before { box-sizing: border-box; width: 15px; height: 15px; }
@@ -3672,21 +3682,57 @@ function startGameRoulette(fontBase64 = "") {
             void face.load().catch(() => doc.fonts.delete(face));
         }
         let queued = false;
-        let observedLink;
-        let observedSearch;
+        let observedLayout = [];
         let toolbarTrigger;
         let floatingLauncher;
         let floatingTheme;
         const layoutSize = new doc.defaultView.ResizeObserver(() => schedule());
-        const watchLayout = (link, row) => {
-            if (link === observedLink && row === observedSearch) return;
+        const watchLayout = nodes => {
+            if (nodes.length === observedLayout.length && nodes.every((node, i) => observedLayout[i] === node)) return;
             layoutSize.disconnect();
-            if (link) layoutSize.observe(link);
-            if (row) layoutSize.observe(row);
-            observedLink = link;
-            observedSearch = row;
+            nodes.forEach(node => layoutSize.observe(node));
+            observedLayout = nodes;
         };
         const visible = node => node?.checkVisibility({opacityProperty: true, visibilityProperty: true});
+        const extraSlotFits = (anchor, existing, minAnchorWidth = null) => {
+            if (!visible(anchor)) return false;
+            const row = anchor.parentElement;
+            const view = doc.defaultView;
+            const style = view.getComputedStyle(row);
+            if (!style.display.includes('flex') || style.flexDirection !== 'row' || style.flexWrap !== 'nowrap') return false;
+            const pixels = value => Number.parseFloat(value) || 0;
+            const gap = pixels(style.columnGap);
+            const usable = row.clientWidth - pixels(style.paddingLeft) - pixels(style.paddingRight);
+            let required = 30;
+            for (const child of row.children) {
+                if (child === existing || !visible(child)) continue;
+                const childStyle = view.getComputedStyle(child);
+                if (['absolute', 'fixed'].includes(childStyle.position)) continue;
+                const width = child === anchor && minAnchorWidth && pixels(childStyle.flexShrink) > 0
+                    ? Math.max(minAnchorWidth, pixels(childStyle.minWidth)) : child.offsetWidth;
+                required += width + pixels(childStyle.marginLeft) + pixels(childStyle.marginRight) + gap;
+            }
+            return usable >= required;
+        };
+        const footerPlacement = (anchor, existing) => {
+            if (!visible(anchor)) return null;
+            const row = anchor.parentElement;
+            const style = doc.defaultView.getComputedStyle(row);
+            if (style.position === 'static' || anchor.offsetParent !== row) return null;
+            const bounds = anchor.getBoundingClientRect();
+            const left = style.direction === 'rtl' ? bounds.left - 36 : bounds.right + 6;
+            const rowBounds = row.getBoundingClientRect();
+            if (left < rowBounds.left || left + 30 > rowBounds.right) return null;
+            if ([...row.children].some(child => {
+                if (child === anchor || child === existing || !visible(child)) return false;
+                const box = child.getBoundingClientRect();
+                return box.left < left + 30 && box.right > left && box.top < bounds.bottom && box.bottom > bounds.top;
+            })) return null;
+            return {
+                left: anchor.offsetLeft + (style.direction === 'rtl' ? -36 : anchor.offsetWidth + 6),
+                top: anchor.offsetTop + (anchor.offsetHeight - 30) / 2,
+            };
+        };
         const setMenuFallback = value => {
             if (doc.documentElement.hasAttribute('data-gr-library-menu') === value) return;
             doc.documentElement.toggleAttribute('data-gr-library-menu', value);
@@ -3766,7 +3812,7 @@ function startGameRoulette(fontBase64 = "") {
             const existing = doc.querySelector('.gr-roulette-item');
             if (!libraryPath().startsWith('/library/')) {
                 existing?.remove();
-                watchLayout(null, null);
+                watchLayout([]);
                 watchTrigger(null);
                 floatingLauncher?.remove();
                 setMenuFallback(false);
@@ -3780,7 +3826,10 @@ function startGameRoulette(fontBase64 = "") {
             const useSearch = !enhancedTop && activeTheme && !['glass-dusk', 'Steam', 'Steam-Enhanced'].includes(activeTheme);
             const search = useSearch ? librarySearch(doc) : null;
             const searchRow = search?.parentElement;
-            watchLayout(link, searchRow);
+            const filter = doc.querySelector('.Container > .AdvancedSearchContainer:has(.AdvancedSearchButton)');
+            const home = doc.querySelector('.GameListHomeAndSearch > .HomeBox:has(a[href$="/library/home"])');
+            const addGame = doc.querySelector('.BottomBar > .AddGameButton');
+            watchLayout([link, searchRow, filter?.parentElement, home?.parentElement, addGame?.parentElement].filter(Boolean));
             let searchSlot = null;
             if (search?.querySelector('input') && visible(search)) {
                 const rowStyle = doc.defaultView.getComputedStyle(searchRow);
@@ -3792,12 +3841,31 @@ function startGameRoulette(fontBase64 = "") {
                     rowStyle.flexWrap === 'nowrap' && usableWidth >= 132) searchSlot = search;
             }
             const nativeItem = !searchSlot && visible(link) ? link.closest('._2CEKFex6JMsAse2lqMMjUp') : null;
+            let extraAnchor;
+            let footer;
+            if (libraryWindow && !enhancedTop && !searchSlot && !nativeItem) {
+                if (extraSlotFits(filter, existing)) extraAnchor = filter;
+                else if (extraSlotFits(home, existing, 132)) extraAnchor = home;
+                else {
+                    footer = footerPlacement(addGame, existing);
+                    if (footer) extraAnchor = addGame;
+                }
+            }
+            const positionFooter = trigger => {
+                if (!footer) return;
+                trigger.style.left = footer.left + 'px';
+                trigger.style.top = footer.top + 'px';
+            };
             if (enhancedTop && existing?.classList.contains('gr-enhanced-trigger') &&
                 existing.parentElement === enhancedTop.parentElement) return syncLaunchers();
             if (searchSlot && existing?.matches('.gr-search-trigger') && searchSlot.nextElementSibling === existing) return syncLaunchers();
             if (nativeItem && existing?.previousElementSibling === nativeItem) return syncLaunchers();
+            if (extraAnchor && existing?.matches('.gr-anchor-trigger') && extraAnchor.nextElementSibling === existing) {
+                positionFooter(existing);
+                return syncLaunchers();
+            }
             existing?.remove();
-            if (!enhancedTop && !nativeItem && !searchSlot) {
+            if (!enhancedTop && !nativeItem && !searchSlot && !extraAnchor) {
                 watchTrigger(null);
                 return syncLaunchers();
             }
@@ -3805,6 +3873,7 @@ function startGameRoulette(fontBase64 = "") {
             let classes;
             if (enhancedTop) classes = ['se-list-top', 'gr-enhanced-trigger', 'gr-roulette-item'];
             else if (searchSlot) classes = ['gr-search-trigger', 'gr-roulette-item'];
+            else if (extraAnchor) classes = ['gr-anchor-trigger', 'gr-roulette-item', ...(footer ? ['gr-footer-trigger'] : [])];
             else classes = [...link.classList].filter(name => name !== 'eNLOx4LVceeMwRvTVWh3' && name !== 'Selected');
             const trigger = element(doc, 'button', [...classes, 'gr-trigger'].join(' '));
             trigger.type = 'button';
@@ -3837,6 +3906,11 @@ function startGameRoulette(fontBase64 = "") {
                     trigger.style.setProperty('--gr-toolbar-radius', borderRadius);
                 }
                 searchSlot.after(trigger);
+            } else if (extraAnchor) {
+                const reference = extraAnchor.querySelector('.AdvancedSearchButton, a') || extraAnchor;
+                trigger.style.setProperty('--gr-anchor-color', doc.defaultView.getComputedStyle(reference).color);
+                positionFooter(trigger);
+                extraAnchor.after(trigger);
             } else {
                 const item = element(doc, 'div', nativeItem.className + ' gr-roulette-item');
                 const surface = element(doc, 'div', link.parentElement.className);
