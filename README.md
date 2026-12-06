@@ -1,6 +1,6 @@
 # Game Roulette
 
-Game Roulette is an unofficial Millennium plugin for the Steam desktop client. Open it from the dice icon in the library or from the Library menu, then choose Library or Wishlist.
+Game Roulette is an unofficial Millennium plugin for the Steam desktop client. Open it with the dice icon in the library, then choose Library or Wishlist. If the toolbar button is unavailable, look for **Game Roulette** in the lower-right corner of the library or in the Library menu.
 
 - In Library mode, pick a collection and filter to installed games, never-played games, or both. Soundtracks are excluded. Play or install the winner directly from the result.
 - In Wishlist mode, spin among games available to buy. Filter by sales and maximum price in your Steam currency, then open the winner's store page from the result. The result can show the price, discount, and total achievements when those details are available.

@@ -2596,7 +2596,8 @@ function startGameRoulette(fontBase64 = "") {
         currentDialog.get(doc)?.close();
 
         const dialog = element(doc, 'dialog', 'gr-dialog');
-        const enhanced = trigger.classList.contains('gr-enhanced-trigger');
+        const enhanced = trigger.classList.contains('gr-enhanced-trigger') ||
+            doc.body.classList.contains('se-header-actions-ready');
         if (enhanced) dialog.classList.add('gr-enhanced');
         const theme = view.getComputedStyle(doc.body);
         const spaceTheme = !enhanced && Boolean(theme.getPropertyValue('--st-background').trim());
@@ -3660,7 +3661,7 @@ function startGameRoulette(fontBase64 = "") {
         item.parentElement.append(button);
     }
 
-    function attach(doc) {
+    function attach(doc, libraryWindow) {
         if (!doc?.body || attached.has(doc)) return;
         attached.add(doc);
         doc.head.append(element(doc, 'style', '', styles));
@@ -3673,6 +3674,9 @@ function startGameRoulette(fontBase64 = "") {
         let queued = false;
         let observedLink;
         let observedSearch;
+        let toolbarTrigger;
+        let floatingLauncher;
+        let floatingTheme;
         const layoutSize = new doc.defaultView.ResizeObserver(() => schedule());
         const watchLayout = (link, row) => {
             if (link === observedLink && row === observedSearch) return;
@@ -3682,11 +3686,80 @@ function startGameRoulette(fontBase64 = "") {
             observedLink = link;
             observedSearch = row;
         };
-        const visible = node => node?.checkVisibility({checkOpacity: true, checkVisibility: true});
+        const visible = node => node?.checkVisibility({opacityProperty: true, visibilityProperty: true});
         const setMenuFallback = value => {
             if (doc.documentElement.hasAttribute('data-gr-library-menu') === value) return;
             doc.documentElement.toggleAttribute('data-gr-library-menu', value);
             updateLibraryMenu();
+        };
+        const syncLaunchers = () => {
+            const glyph = toolbarTrigger?.firstElementChild;
+            const hasSize = node => {
+                if (!visible(node)) return false;
+                const {width, height} = node.getBoundingClientRect();
+                return width > 0 && height > 0;
+            };
+            const needsFallback = !hasSize(toolbarTrigger) || !hasSize(glyph);
+            setMenuFallback(needsFallback);
+            if (!libraryWindow) return;
+            if (!needsFallback) {
+                floatingLauncher?.remove();
+                return;
+            }
+            if (!floatingLauncher) {
+                floatingLauncher = element(doc, 'div', 'gr-floating-launcher');
+                floatingLauncher.style.cssText = 'display:block!important;position:fixed!important;inset:auto 16px 54px auto!important;z-index:500!important';
+                const shadow = floatingLauncher.attachShadow({mode: 'open'});
+                const style = element(doc, 'style', '', `
+                    button {
+                        color: var(--gr-ink, var(--gd-ink, var(--se-text, #eff4f9)));
+                        background: var(--gr-inset, var(--gd-card, var(--se-bg, rgb(var(--st-color-1, 33, 39, 51)))));
+                        border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+                        border-radius: 999px;
+                        padding: 6px 12px;
+                        font: 600 12px/1.4 "Motiva Sans", system-ui, sans-serif;
+                        cursor: pointer;
+                        -webkit-app-region: no-drag;
+                    }
+                    button:hover { border-color: currentColor; }
+                    button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+                `);
+                const button = element(doc, 'button', '', 'Game Roulette');
+                button.type = 'button';
+                button.addEventListener('click', () => openRoulette(doc, collectionRoute(), button));
+                shadow.append(style, button);
+            }
+            const themeName = activeThemeName(doc);
+            if (!floatingLauncher.isConnected || floatingTheme !== themeName) {
+                floatingTheme = themeName;
+                floatingLauncher.style.removeProperty('--gr-ink');
+                floatingLauncher.style.removeProperty('--gr-inset');
+                floatingLauncher.style.removeProperty('color-scheme');
+                const theme = doc.defaultView.getComputedStyle(doc.body);
+                if (themeName && !['--gd-glass', '--st-background', '--se-surface'].some(token =>
+                    theme.getPropertyValue(token).trim())) {
+                    applyLibraryPalette(doc, floatingLauncher, theme);
+                }
+                if (!floatingLauncher.isConnected) doc.body.append(floatingLauncher);
+            }
+        };
+        const triggerSize = new doc.defaultView.ResizeObserver(() => schedule());
+        const triggerStyles = new doc.defaultView.MutationObserver(() => schedule());
+        const watchTrigger = trigger => {
+            if (trigger !== toolbarTrigger) {
+                triggerSize.disconnect();
+                triggerStyles.disconnect();
+                toolbarTrigger = trigger;
+                if (trigger) {
+                    triggerSize.observe(trigger);
+                    if (trigger.firstElementChild) triggerSize.observe(trigger.firstElementChild);
+                    const attributes = {attributes: true, attributeFilter: ['class', 'style', 'hidden']};
+                    if (trigger.firstElementChild) triggerStyles.observe(trigger.firstElementChild, attributes);
+                    for (let node = trigger; node; node = node.parentElement) {
+                        triggerStyles.observe(node, attributes);
+                    }
+                }
+            }
         };
         const mount = () => {
             queued = false;
@@ -3694,6 +3767,8 @@ function startGameRoulette(fontBase64 = "") {
             if (!libraryPath().startsWith('/library/')) {
                 existing?.remove();
                 watchLayout(null, null);
+                watchTrigger(null);
+                floatingLauncher?.remove();
                 setMenuFallback(false);
                 currentDialog.get(doc)?.close();
                 return;
@@ -3717,13 +3792,15 @@ function startGameRoulette(fontBase64 = "") {
                     rowStyle.flexWrap === 'nowrap' && usableWidth >= 132) searchSlot = search;
             }
             const nativeItem = !searchSlot && visible(link) ? link.closest('._2CEKFex6JMsAse2lqMMjUp') : null;
-            setMenuFallback(!enhancedTop && !nativeItem && !searchSlot);
             if (enhancedTop && existing?.classList.contains('gr-enhanced-trigger') &&
-                existing.parentElement === enhancedTop.parentElement) return;
-            if (searchSlot && existing?.matches('.gr-search-trigger') && searchSlot.nextElementSibling === existing) return;
-            if (nativeItem && existing?.previousElementSibling === nativeItem) return;
+                existing.parentElement === enhancedTop.parentElement) return syncLaunchers();
+            if (searchSlot && existing?.matches('.gr-search-trigger') && searchSlot.nextElementSibling === existing) return syncLaunchers();
+            if (nativeItem && existing?.previousElementSibling === nativeItem) return syncLaunchers();
             existing?.remove();
-            if (!enhancedTop && !nativeItem && !searchSlot) return;
+            if (!enhancedTop && !nativeItem && !searchSlot) {
+                watchTrigger(null);
+                return syncLaunchers();
+            }
 
             let classes;
             if (enhancedTop) classes = ['se-list-top', 'gr-enhanced-trigger', 'gr-roulette-item'];
@@ -3743,9 +3820,7 @@ function startGameRoulette(fontBase64 = "") {
             trigger.addEventListener('click', () => openRoulette(doc, collectionRoute(), trigger));
             if (enhancedTop) {
                 enhancedTop.before(trigger);
-                return;
-            }
-            if (searchSlot) {
+            } else if (searchSlot) {
                 const filterContainer = searchRow.querySelector(':scope > .AdvancedSearchContainer');
                 const filterButton = filterContainer?.querySelector('.AdvancedSearchButton');
                 const filterIcon = filterButton?.querySelector('svg :is(path, line, use, rect)');
@@ -3762,13 +3837,15 @@ function startGameRoulette(fontBase64 = "") {
                     trigger.style.setProperty('--gr-toolbar-radius', borderRadius);
                 }
                 searchSlot.after(trigger);
-                return;
+            } else {
+                const item = element(doc, 'div', nativeItem.className + ' gr-roulette-item');
+                const surface = element(doc, 'div', link.parentElement.className);
+                surface.append(trigger);
+                item.append(surface);
+                nativeItem.after(item);
             }
-            const item = element(doc, 'div', nativeItem.className + ' gr-roulette-item');
-            const surface = element(doc, 'div', link.parentElement.className);
-            surface.append(trigger);
-            item.append(surface);
-            nativeItem.after(item);
+            watchTrigger(trigger);
+            syncLaunchers();
         };
         const schedule = () => {
             if (queued) return;
@@ -3777,7 +3854,7 @@ function startGameRoulette(fontBase64 = "") {
         };
         const layoutChanges = new doc.defaultView.MutationObserver(schedule);
         layoutChanges.observe(doc.body, {subtree: true, childList: true});
-        layoutChanges.observe(doc.head, {childList: true});
+        layoutChanges.observe(doc.head, {childList: true, subtree: true, characterData: true});
         doc.head.addEventListener('load', schedule, true);
         const browser = window.MainWindowBrowserManager?.m_browser;
         browser?.on?.('finished-request', schedule);
@@ -3787,7 +3864,7 @@ function startGameRoulette(fontBase64 = "") {
     console.info("Game Roulette frontend ready");
     Millennium.AddWindowCreateHook?.(view => {
         if (view.m_strName?.startsWith('SP ') && !view.m_strName.includes('BPM')) {
-            attach(view.m_popup?.document);
+            attach(view.m_popup?.document, view.m_strName.startsWith('SP Desktop'));
         } else if (view.m_popup?.document?.title === 'Library Supernav') {
             updateLibraryMenu();
         }
