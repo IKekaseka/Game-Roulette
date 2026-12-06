@@ -1,15 +1,16 @@
 # Game Roulette
 
-Game Roulette is an unofficial Millennium plugin for the Steam desktop library. Pick a Steam collection, then spin to choose a random game. Open the roulette using the dice icon next to Collections.
+Game Roulette is an unofficial Millennium plugin for the Steam desktop client. Open it from the dice icon in the library or from the Library menu, then choose Library or Wishlist.
 
-- Filter the collection to installed games, never-played games, or both. Soundtracks are excluded.
-- Play or install the winning game from the result. Click its name to open the Steam Store page.
-- Show Steam achievement progress in the result and change filters and display options from Quick Settings.
+- In Library mode, pick a collection and filter to installed games, never-played games, or both. Soundtracks are excluded. Play or install the winner directly from the result.
+- In Wishlist mode, spin among games available to buy. Filter by sales and maximum price in your Steam currency, then open the winner's store page from the result. The result can show the price, discount, and total achievements when those details are available.
+- Click the winning cover to flip it and open the game's description. When available, see store screenshots, the release date, and developer. Click a screenshot to view the full frame and use the viewer arrows or arrow keys to browse.
+- Open the dropdown for spin filters and select **Roulette settings** for audio, appearance, and game information. Optional winner music requires the Game Theme Song plugin.
 - Show the winner's Steam review rating as a small star with an arc. Hover for the percentage and review count. You can turn it off in the plugin settings.
 - Customize spin sounds, the winner banner, and the small game icon in the plugin settings.
 - Built-in theme support for Steam Enhanced, [SpaceTheme for Steam](https://steambrew.app/theme/zQndv1rI0FXLh3QTRgOL), and [Glass Dusk](https://steambrew.app/theme/0hs3xMU5Eb85uvIALzkq). The roulette adapts its styling automatically and also works with the default Steam theme. In Steam Enhanced, the dice icon sits in the game list header next to the library controls.
 - With HLTB Support enabled, the result can show Main Story and 100% completion estimates. When Main Story is unavailable, the result can show Main + Extras. The roulette checks its local cache and then searches HowLongToBeat, with HLTB for Millennium as an optional fallback.
-- The Main Story slider in Quick settings filters games to 5, 10, or 20 hours. The first check covers the selected collection. Spins with a limit become available when that check finishes. Any length is available immediately. Games that have already been checked without an estimate are remembered across Steam restarts.
+- Library and Wishlist each remember their own Main Story limit of 5, 10, or 20 hours, or Any length. The roulette checks saved estimates first. You can spin from known matches while it looks up remaining games in the background.
 
 ## Install from the release ZIP
 
@@ -22,7 +23,7 @@ Millennium is required. Big Picture is outside the plugin's supported interface.
 
 ## Data and credits
 
-Game Roulette saves its settings and successful completion estimates locally. Saved estimates have no expiration. It may load artwork from Steam's CDN. When Steam Review Rating is enabled, Game Roulette requests a public review summary from Steam using the winning game's App ID. Showing HLTB times or selecting a Main Story limit can send the game's name or HowLongToBeat game ID to HowLongToBeat. The limit can look up all games in the selected collection. If the optional HLTB for Millennium plugin is installed, Game Roulette can read its existing local estimates and pass the game's Steam App ID and display name to it for a fallback lookup.
+Game Roulette saves settings and completion estimates locally. Its filter loads estimates from the local cache, including estimates already saved by HLTB for Millennium when available. It can look up games in the current selection on HowLongToBeat using the game's name or HowLongToBeat ID. The optional HLTB for Millennium fallback receives the Steam App ID and display name. The plugin uses your signed-in Steam client to read your wishlist, and may request public store details, achievement totals, review summaries, and images from Steam.
 
 The bundled HowLongToBeat lookup code is adapted from HLTB for Millennium by Joey Doll and distributed under the MIT license. Its notice is in `backend/LICENSE-HLTB`.
 

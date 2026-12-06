@@ -1,6 +1,6 @@
 function startGameRoulette(fontBase64 = "") {
     const settingsKey = 'game-roulette.settings';
-    const settings = {hltb: true, sound: true, winnerBanner: true, winnerLogo: true, hideWinnerIcon: false, hideAchievements: false, steamRating: true, collectionId: '', installed: false, neverPlayed: false, mainStoryLimit: 3};
+    const settings = {hltb: true, sound: true, themeSong: false, winnerBanner: true, winnerLogo: true, hideWinnerIcon: false, hideAchievements: false, steamRating: true, collectionId: '', installed: false, neverPlayed: false, mainStoryLimit: 3, wishlistMainStoryLimit: 3};
     const showLegacyWinnerLogo = false;
     try {
         const saved = JSON.parse(window.localStorage.getItem(settingsKey));
@@ -14,13 +14,20 @@ function startGameRoulette(fontBase64 = "") {
     }
 
     const settingChanges = new Set();
-    const quickSettings = [
-        ['hltb', 'HLTB Support'],
-        ['sound', 'Sound'],
-        ['winnerBanner', 'Winner Banner'],
-        ['steamRating', 'Steam Review Rating'],
-        ['hideWinnerIcon', 'Hide Game Icon'],
-        ['hideAchievements', 'Hide Achievements'],
+    const rouletteSettings = [
+        ['Audio', [
+            ['sound', 'Sound'],
+            ['themeSong', 'Game Theme Song'],
+        ]],
+        ['Appearance', [
+            ['winnerBanner', 'Winner Banner'],
+            ['hideWinnerIcon', 'Game Icon', true],
+            ['hideAchievements', 'Achievements', true],
+        ]],
+        ['Game info', [
+            ['hltb', 'HowLongToBeat'],
+            ['steamRating', 'Steam Review Rating'],
+        ]],
     ];
     function setOption(name, value) {
         if (settings[name] === value) return;
@@ -30,9 +37,18 @@ function startGameRoulette(fontBase64 = "") {
     }
 
     const attached = new WeakSet();
+    const observedLibraryMenus = new WeakSet();
     const currentDialog = new WeakMap();
+    const libraryThemeMutes = new WeakMap();
     const lastWinnerBySelection = new Map();
     const soundtrackCollectionId = 'type-music';
+    const allGamesCollectionId = 'game-roulette:all-games';
+    const themeSongPluginId = 'com.bamboofury.game-theme-song';
+    const themeSongMisses = new Set([
+        'not_found', 'not_found_cached', 'khinsider_no_album', 'khinsider_no_tracks',
+        'khinsider_no_mp3_link', 'sc_no_results', 'sc_no_good_match',
+    ]);
+    const themeSongTerminalErrors = new Set(['ignored', 'missing_game_name', 'skipped_after_crash']);
     const coverCache = new WeakMap();
     const pendingCardArtwork = new WeakMap();
     const tickPeakGain = 0.013;
@@ -40,6 +56,7 @@ function startGameRoulette(fontBase64 = "") {
     const outputGain = 10 ** (6 / 20);
     const pendingArtDetails = new Map();
     const reviewCache = new Map();
+    const wishlistAchievementCache = new Map();
 
     const styles = `
         .gr-roulette-item { flex: 0 0 auto; }
@@ -48,6 +65,24 @@ function startGameRoulette(fontBase64 = "") {
             padding: 0; border: none; color: inherit; cursor: pointer;
         }
         .gr-trigger:focus-visible { outline: 1px solid currentColor; outline-offset: -2px; }
+        .gr-trigger.gr-search-trigger {
+            --gr-toolbar-highlight: transparent;
+            align-self: stretch; box-sizing: border-box; width: 30px;
+            flex: 0 0 30px; border-radius: var(--gr-toolbar-radius, 5px);
+            color: var(--gr-toolbar-icon, var(--gpStoreLightestGrey, #dcdedf));
+            border: var(--gr-toolbar-border, none);
+            background:
+                linear-gradient(var(--gr-toolbar-highlight), var(--gr-toolbar-highlight)),
+                linear-gradient(var(--gr-toolbar-fill, transparent), var(--gr-toolbar-fill, transparent))
+                    var(--gr-toolbar-background, transparent);
+            -webkit-app-region: no-drag;
+        }
+        .gr-trigger.gr-search-trigger:is(:hover, :focus-visible) {
+            --gr-toolbar-highlight: color-mix(in srgb, currentColor 26%, transparent);
+        }
+        .SearchInput:has(+ .gr-search-trigger) { min-width: 0; }
+        .gr-search-trigger .gr-glyph { opacity: 1; }
+        .gr-search-trigger .gr-glyph::before { box-sizing: border-box; width: 15px; height: 15px; }
         .gr-glyph { position: relative; display: block; width: 30px; height: 30px; opacity: .78; }
         .gr-trigger:is(:hover, :focus-visible) .gr-glyph { opacity: 1; }
         .gr-glyph::before {
@@ -79,7 +114,7 @@ function startGameRoulette(fontBase64 = "") {
             appearance: none; display: block; min-width: 0; max-width: 100%;
             padding: 5px 30px 5px 12px;
             color: inherit; background: var(--gr-inset); border: 1px solid var(--gr-border);
-            border-radius: var(--gr-radius); font: inherit; color-scheme: dark;
+            border-radius: var(--gr-radius); font: inherit; color-scheme: inherit;
         }
         .gr-dialog:focus, .gr-dialog :is(button, select, input):focus {
             outline: none !important;
@@ -93,10 +128,12 @@ function startGameRoulette(fontBase64 = "") {
             --gr-muted: var(--gd-ink-soft, #a5adbb);
             --gr-accent: var(--gd-accent, rgb(var(--st-accent-1, 102, 192, 244)));
             --gr-border: color-mix(in srgb, var(--gr-ink) 15%, transparent);
+            --gr-chip-fill: color-mix(in srgb, var(--gr-ink) 6%, transparent);
+            --gr-chip-border: color-mix(in srgb, var(--gr-ink) 7%, transparent);
             --gr-radius: 4px;
             --gr-window-radius: 14px;
             --gr-cover-radius: 7px;
-            --gr-banner-shade: var(--gr-surface);
+            color-scheme: dark;
             width: min(980px, 92vw); max-height: calc(100vh - 38px);
             box-sizing: border-box; margin: auto; padding: 0; overflow: auto; color: var(--gr-ink);
             border: 1px solid var(--gr-border); border-radius: var(--gr-window-radius);
@@ -119,6 +156,35 @@ function startGameRoulette(fontBase64 = "") {
         .gr-head, .gr-footer { padding: 19px 24px; }
         .gr-head { position: relative; z-index: 3; display: flex; align-items: center; gap: 12px; }
         .gr-head > div { flex: 1; min-width: 0; }
+        .gr-mode-switch {
+            display: inline-flex; gap: 2px; padding: 2px; flex: none;
+            border: 1px solid var(--gr-border); border-radius: 7px; background: var(--gr-inset);
+        }
+        .gr-mode-switch button {
+            padding: 4px 8px; border: 0; border-radius: 4px; background: transparent;
+            color: var(--gr-muted); font: inherit; font-size: 13px; cursor: pointer;
+        }
+        .gr-mode-switch button[aria-pressed="true"], .gr-mode-switch button:hover:not(:disabled) {
+            background: color-mix(in srgb, var(--gr-accent) 20%, var(--gr-inset)); color: var(--gr-ink);
+        }
+        .gr-dialog .gr-mode-switch button:focus-visible, .gr-dialog select:focus-visible {
+            outline: 1px solid var(--gr-accent) !important; outline-offset: 1px;
+        }
+        .gr-budget {
+            display: grid; gap: 3px; cursor: text;
+        }
+        .gr-budget small { color: var(--gr-muted); font: inherit; font-size: 12px; }
+        .gr-budget input::-webkit-inner-spin-button { appearance: none; }
+        .gr-budget input {
+            margin-top: 4px; appearance: textfield;
+            box-sizing: border-box; width: 100%; padding: 5px 8px; border-radius: 6px;
+            border: 1px solid var(--gr-border); background: var(--gr-inset); color: var(--gr-ink); font: inherit;
+        }
+        @media (max-width: 620px) {
+            .gr-head { flex-wrap: wrap; }
+            .gr-head > div { flex-basis: calc(100% - 65px); }
+            .gr-mode-switch, .gr-collection-picker { order: 1; }
+        }
         .gr-head h2 { margin: 0; font: 400 30px/1.15 'Germania One', Georgia, serif; font-family: 'Germania One', Georgia, serif !important; }
         .gr-head p { color: var(--gr-muted); margin: 4px 0 0; overflow-wrap: anywhere; }
         .gr-head p:empty { display: none; }
@@ -143,25 +209,55 @@ function startGameRoulette(fontBase64 = "") {
         }
         .gr-close-mark::after { transform: translate(-50%, -50%) rotate(-45deg); }
         .gr-quick-toggle[aria-expanded="true"] .gr-quick-arrow { transform: rotate(180deg); }
+        .gr-quick-menu, .gr-settings-dialog {
+            color: var(--gr-ink); background: var(--gr-surface);
+            border: 1px solid var(--gr-border); scrollbar-width: thin;
+            scrollbar-color: color-mix(in srgb, var(--gr-ink) 33%, var(--gr-inset)) transparent;
+            overscroll-behavior-y: contain;
+        }
+        @supports (color: color(from white srgb r g b / 1)) {
+            .gr-quick-menu, .gr-settings-dialog {
+                background: color(from var(--gr-surface) srgb r g b / 1);
+            }
+        }
         .gr-quick-menu {
             position: absolute; right: 30px; top: calc(50% + 23px); z-index: 1;
             box-sizing: border-box; width: min(256px, calc(100% - 46px));
-            max-height: min(420px, 60vh); overflow-y: auto;
-            padding: 12px 14px; border: 1px solid var(--gr-border); border-radius: 12px;
-            background: color-mix(in srgb, var(--gr-surface) 92%, var(--gr-ink));
-            box-shadow: 0 12px 32px #0008; font: 13px/1.3 system-ui, sans-serif;
+            max-height: min(420px, 60vh, var(--gr-quick-menu-space, 420px)); overflow-y: auto;
+            padding: 12px 14px; border-radius: 12px;
+            box-shadow: 0 12px 32px #0008; font-size: 13px;
         }
-        .gr-quick-menu h3 { margin: 0 0 7px; font: 600 13px/1.3 system-ui, sans-serif; }
-        .gr-quick-menu > label {
-            display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 35px;
-            border-top: 1px solid var(--gr-border); cursor: pointer;
+        .gr-quick-menu h3 { margin: 0 0 9px; font-size: inherit; }
+        .gr-quick-menu .gr-filters { border: 0; margin: 0; padding: 0; }
+        .gr-quick-menu-footer { border-top: 1px solid var(--gr-border); margin-top: 10px; padding-top: 10px; }
+        .gr-quick-menu-footer .gr-action { width: 100%; }
+        .gr-settings-dialog {
+            box-sizing: border-box; width: min(380px, calc(100vw - 32px));
+            max-height: calc(100vh - 38px); padding: 16px 18px;
+            border-radius: var(--gr-window-radius); box-shadow: 0 18px 60px #0008; font: inherit;
         }
-        .gr-quick-menu > input { appearance: none; position: relative; flex: 0 0 34px; height: 19px; margin: 0;
+        .gr-settings-dialog::backdrop { background: rgb(0 0 0 / .28); }
+        .gr-settings-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .gr-settings-header h3 { margin: 0; font-size: 17px; }
+        .gr-settings-header .gr-action { min-inline-size: 0; min-block-size: 30px; }
+        .gr-settings-group { border-top: 1px solid var(--gr-border); margin-top: 12px; padding-top: 9px; }
+        .gr-settings-group h4 { margin: 0 0 3px; color: var(--gr-muted); font-size: 12px; font-weight: 600; }
+        .gr-setting-row {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px;
+            min-height: 32px; font-size: 13px; cursor: pointer;
+        }
+        .gr-setting-row:has(:disabled) { color: var(--gr-muted); cursor: default; }
+        .gr-setting-switch { appearance: none; position: relative; flex: 0 0 34px; height: 19px; margin: 0;
             border: 1px solid var(--gr-border); border-radius: 20px; background: var(--gr-inset); cursor: pointer; }
-        .gr-quick-menu > input::before { content: ''; position: absolute; inset: 2px auto 2px 2px;
+        .gr-setting-switch::before { content: ''; position: absolute; inset-block: 2px; inset-inline-start: 2px;
             aspect-ratio: 1; border-radius: 50%; background: var(--gr-ink); }
-        .gr-quick-menu > input:checked { background: color-mix(in srgb, var(--gr-accent) 46%, var(--gr-inset)); border-color: var(--gr-accent); }
-        .gr-quick-menu > input:checked::before { inset-inline: auto 2px; }
+        .gr-setting-switch:checked { background: color-mix(in srgb, var(--gr-accent) 38%, var(--gr-inset)); border-color: var(--gr-accent); }
+        .gr-setting-switch:checked::before { inset-inline: auto 2px; }
+        .gr-setting-switch:disabled { opacity: .5; cursor: default; }
+        @media (forced-colors: active) {
+            .gr-setting-switch { appearance: auto; }
+            .gr-setting-switch::before { display: none; }
+        }
         .gr-time-filter { border: 0; border-top: 1px solid var(--gr-border); min-inline-size: 0; margin: 10px 0 0; padding: 9px 0 0; }
         .gr-time-filter label { display: flex; justify-content: space-between; gap: 8px; }
         .gr-time-filter output { color: var(--gr-accent); }
@@ -185,7 +281,8 @@ function startGameRoulette(fontBase64 = "") {
         .gr-time-ticks, .gr-time-status { color: var(--gr-muted); font-size: 12px; }
         .gr-time-status { margin: 7px 0 0; }
         .gr-quick-toggle[data-time-filter] { color: var(--gr-accent); }
-        .gr-dialog .gr-header-icon:focus-visible, .gr-dialog .gr-quick-menu input:focus-visible {
+        .gr-dialog .gr-header-icon:focus-visible, .gr-dialog .gr-quick-menu input:focus-visible,
+        .gr-dialog .gr-setting-switch:focus-visible {
             outline: 2px solid var(--gr-accent) !important; outline-offset: 2px;
         }
         @media (max-width: 460px) {
@@ -249,7 +346,254 @@ function startGameRoulette(fontBase64 = "") {
         .gr-track[data-highlight] .gr-card.is-center {
             z-index: 4; transform: scale(1.03);
         }
+        .gr-track[data-highlight] .gr-card.is-center:has(> .gr-card-tilt) {
+            transform: none; transition: none;
+        }
         .gr-card.is-center .gr-card-art { filter: saturate(1.05) brightness(1.05); }
+        .gr-card:has(> .gr-card-tilt) { overflow: visible; border-color: transparent; background: transparent; }
+        .gr-card-tilt { position: absolute; z-index: 3; inset: 0; border-radius: inherit; pointer-events: none; }
+        @media (prefers-reduced-motion: no-preference) {
+            .gr-card-tilt { transition: transform 180ms ease-out; }
+            .gr-winner:not([data-turned]) .gr-card-tilt[data-tilting] {
+                transform: perspective(700px) rotateX(var(--gr-tilt-x)) rotateY(var(--gr-tilt-y));
+            }
+        }
+        .gr-card-turn {
+            position: absolute; inset: calc(-1px - 1.5%); border-radius: inherit; perspective: 650px;
+        }
+        .gr-card-turn > :is(.gr-card-art, .gr-card-description) {
+            position: absolute; inset: 0; box-sizing: border-box; border-radius: inherit;
+            backface-visibility: hidden; overflow: hidden; transform: none;
+        }
+        .gr-card:not([data-turned]) .gr-card-turn > .gr-card-description { transform: rotateY(-180deg); }
+        .gr-card[data-turned] .gr-card-turn > .gr-card-art { transform: rotateY(180deg); }
+        @media (prefers-reduced-motion: no-preference) {
+            .gr-card-turn > :is(.gr-card-art, .gr-card-description) {
+                transition: transform 390ms cubic-bezier(.36, .12, .23, 1);
+            }
+        }
+        .gr-card-turn > .gr-card-art::after {
+            z-index: 2; background: transparent; opacity: 1;
+            border: 2px solid var(--gr-accent); border-radius: inherit;
+        }
+        .gr-card-description, .gr-details-dialog { --gr-card-back-surface: var(--gr-surface); }
+        .gr-card-description {
+            --gr-orbit-line: color-mix(in srgb, var(--gr-accent) 68%, var(--gr-ink));
+            display: grid; grid-template-columns: minmax(0, 1fr); align-content: center;
+            justify-items: center; padding: 8px 7px;
+            border: 2px solid var(--gr-orbit-line); color: var(--gr-ink);
+            background: linear-gradient(155deg,
+                color-mix(in srgb, var(--gr-accent) 11%, var(--gr-card-back-surface)),
+                var(--gr-card-back-surface) 70%);
+        }
+        .gr-card-orbit {
+            position: relative; inline-size: min(91%, 112px);
+            aspect-ratio: 1.28; margin-block-end: 6px; color: var(--gr-orbit-line);
+        }
+        .gr-card-orbit::before, .gr-card-orbit::after {
+            content: ''; position: absolute; inset: 20% 1%; border: 1px solid currentColor;
+            border-radius: 50%; transform: rotate(-31deg);
+        }
+        .gr-card-orbit::after { transform: rotate(-40deg) scaleX(.95); opacity: .43; }
+        .gr-orbit-die {
+            position: absolute; z-index: 1; inset: 29% 33% auto; aspect-ratio: 1;
+            border: 1px solid currentColor; border-radius: 21%;
+            background:
+                radial-gradient(circle closest-side at 25% 25%, var(--gr-ink) 24%, transparent 32%),
+                radial-gradient(circle closest-side at 75% 25%, var(--gr-ink) 24%, transparent 32%),
+                radial-gradient(circle closest-side at 50% 50%, var(--gr-orbit-line) 12%, transparent 16%),
+                radial-gradient(circle closest-side at 25% 75%, var(--gr-ink) 24%, transparent 32%),
+                radial-gradient(circle closest-side at 75% 75%, var(--gr-ink) 24%, transparent 32%),
+                var(--gr-card-back-surface);
+        }
+        .gr-orbit-star {
+            position: absolute; inline-size: 15%; aspect-ratio: 1; background: currentColor;
+            clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
+        }
+        .gr-orbit-star:nth-of-type(2) { inset: 0 10% auto auto; }
+        .gr-orbit-star:nth-of-type(3) { inset: auto auto 3% 12%; }
+        .gr-orbit-star:nth-of-type(4) { inset: 17% auto auto 16%; inline-size: 8%; opacity: .8; }
+        .gr-orbit-star:nth-of-type(5) { inset: auto 16% 7% auto; inline-size: 8%; opacity: .65; }
+        .gr-card-back-title {
+            margin: 0; text-align: center;
+            font: 400 clamp(12px, 2.4vw, 17px)/1.15 "Germania One", Georgia, serif;
+            font-family: "Germania One", Georgia, serif !important;
+        }
+        @supports (color: color(from white srgb r g b / 1)) {
+            .gr-card-description, .gr-details-dialog {
+                --gr-card-back-surface: color(from var(--gr-surface) srgb r g b / 1);
+            }
+        }
+        .gr-dialog .gr-card-turn-button {
+            position: absolute; z-index: 2; inset: 0; border-radius: inherit;
+            padding: 0; border: 0; background: transparent; cursor: pointer;
+        }
+        .gr-dialog .gr-card-turn-button:focus-visible { outline: none; }
+        .gr-card:has(> .gr-card-turn-button:focus-visible) .gr-card-description,
+        .gr-card:has(> .gr-card-turn-button:focus-visible) .gr-card-turn > .gr-card-art::after {
+            border-color: var(--gr-ink);
+        }
+        .gr-details-dialog {
+            box-sizing: border-box; inline-size: min(460px, calc(100vw - 28px));
+            max-block-size: min(420px, calc(100dvh - 28px));
+            margin: auto; padding: 14px; overflow: visible;
+            border: 2px solid transparent; border-radius: 12px;
+            background: transparent; color: var(--gr-ink); color-scheme: inherit;
+            user-select: none;
+        }
+        .gr-details-dialog[open] {
+            display: grid; grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr);
+            gap: 12px clamp(10px, 2.8vw, 18px);
+        }
+        .gr-details-dialog:not(:has(.gr-details-gallery:not([hidden]))) .gr-details-media {
+            grid-row: 2; grid-column: 1;
+            padding-block-start: 8px; border-block-start: 1px solid var(--gr-border);
+        }
+        .gr-details-dialog[open]:has(> .gr-details-media[hidden]) {
+            grid-template-rows: minmax(0, 1fr) auto;
+        }
+        .gr-details-dialog:has(.gr-details-gallery:not([hidden])) {
+            inline-size: min(680px, calc(100vw - 28px));
+            grid-template: minmax(0, 1fr) auto / minmax(0, 1.06fr) minmax(0, 1fr);
+        }
+        .gr-details-dialog:has(.gr-details-gallery:not([hidden])) .gr-details-media {
+            grid-row: 1 / -1; grid-column: 1;
+        }
+        .gr-details-dialog:has(.gr-details-gallery:not([hidden])) :is(.gr-details-text, .gr-details-collapse) {
+            grid-column: 2;
+        }
+        .gr-details-dialog:has(.gr-details-gallery:not([hidden])) .gr-details-collapse {
+            grid-row: 2;
+        }
+        .gr-details-dialog::backdrop { background: transparent; }
+        .gr-details-dialog:focus { outline: none; }
+        .gr-details-frame {
+            --gr-details-outline: color-mix(in srgb, var(--gr-ink) 18%, var(--gr-card-back-surface));
+            position: absolute; inset: -2px; z-index: -1; overflow: hidden; pointer-events: none;
+            border: 1px solid var(--gr-details-outline); border-radius: inherit;
+            background: var(--gr-card-back-surface); box-shadow: 0 16px 48px rgb(0 0 0 / .48);
+        }
+        .gr-details-media, .gr-details-text {
+            min-block-size: 0; overflow: auto; overscroll-behavior: contain;
+            scrollbar-width: thin; scrollbar-color: var(--gr-muted) transparent;
+        }
+        .gr-details-gallery {
+            position: relative; overflow: hidden; isolation: isolate;
+            aspect-ratio: 16 / 9; max-block-size: 46dvh;
+            border-radius: 6px; background: var(--gr-inset);
+        }
+        .gr-details-gallery img {
+            position: absolute; inset: 0; inline-size: 100%; block-size: 100%;
+            object-fit: contain; opacity: 0;
+        }
+        .gr-details-gallery img[data-previous] { opacity: 1; z-index: 1; }
+        .gr-details-gallery img[data-current] { opacity: 1; z-index: 2; }
+        .gr-dialog .gr-gallery-expand {
+            position: absolute; z-index: 3; inset: 0; display: grid; place-items: center;
+            inline-size: 100%; padding: 0; border: 0; border-radius: inherit;
+            background: transparent; color: white; cursor: zoom-in;
+        }
+        .gr-gallery-expand span {
+            font: 30px/1 "Segoe UI Symbol", sans-serif; text-shadow: 0 1px 5px #000;
+            opacity: 0;
+        }
+        .gr-gallery-expand:is(:hover, :focus-visible) span { opacity: 1; }
+        .gr-dialog .gr-gallery-expand:focus-visible {
+            outline: 1px solid var(--gr-accent) !important; outline-offset: -2px;
+        }
+        .gr-dialog .gr-gallery-expand[aria-busy="true"] { cursor: progress; }
+        @media (hover: none) { .gr-gallery-expand span { opacity: 1; } }
+        .gr-gallery-viewer {
+            --gr-gallery-ratio: calc(16 / 9);
+            position: fixed; box-sizing: border-box;
+            inline-size: min(760px, 86vw, calc(65dvh * var(--gr-gallery-ratio)));
+            aspect-ratio: var(--gr-gallery-ratio); margin: auto; padding: 0; border: 0; border-radius: 14px;
+            background: var(--gr-card-back-surface); overflow: hidden; user-select: none;
+            outline: 1px solid color-mix(in srgb, var(--gr-ink) 20%, var(--gr-card-back-surface));
+            box-shadow: 0 12px 32px rgb(0 0 0 / .55);
+        }
+        .gr-gallery-viewer[open] {
+            display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center;
+        }
+        .gr-gallery-viewer::backdrop { background: rgb(8 9 13 / .5); }
+        .gr-gallery-viewer[data-closing]::backdrop { opacity: 0; }
+        .gr-gallery-viewer img {
+            display: block; inline-size: auto; block-size: auto;
+            max-inline-size: 100%; max-block-size: 100%;
+            object-fit: contain; border-radius: inherit;
+        }
+        .gr-dialog .gr-gallery-control {
+            position: absolute; z-index: 1; display: grid; place-items: center;
+            box-sizing: border-box; inline-size: 36px; block-size: 36px;
+            padding: 0; border: 0; background: transparent; box-shadow: none;
+            color: white; cursor: pointer;
+        }
+        .gr-gallery-mark {
+            grid-area: 1 / 1; display: block; inline-size: 14px; block-size: 14px;
+            filter: drop-shadow(0 0 1px #000) drop-shadow(0 1px 2px rgb(0 0 0 / .8));
+            pointer-events: none;
+        }
+        .gr-gallery-mark::before {
+            content: ''; display: block; inline-size: 100%; block-size: 100%; background: currentColor;
+        }
+        .gr-gallery-step .gr-gallery-mark { inline-size: 10px; }
+        .gr-gallery-step .gr-gallery-mark::before {
+            clip-path: path("M 2.8 1.3 L 8.5 6.2 Q 9.4 7 8.5 7.8 L 2.8 12.7 Q 2 13.4 1.3 12.6 Q .6 11.8 1.4 11.1 L 6.1 7 L 1.4 2.9 Q .6 2.2 1.3 1.4 Q 2 .6 2.8 1.3 Z");
+        }
+        .gr-gallery-prev .gr-gallery-mark::before { transform: scaleX(-1); }
+        .gr-gallery-close .gr-gallery-mark::before {
+            clip-path: polygon(16% 5%, 50% 39%, 84% 5%, 95% 16%, 61% 50%, 95% 84%, 84% 95%, 50% 61%, 16% 95%, 5% 84%, 39% 50%, 5% 16%);
+        }
+        .gr-dialog .gr-gallery-close { inset: 8px 8px auto auto; }
+        .gr-dialog .gr-gallery-step { inset-block: 0; margin-block: auto; }
+        .gr-dialog .gr-gallery-prev { inset-inline-start: 8px; }
+        .gr-dialog .gr-gallery-next { inset-inline-end: 8px; }
+        .gr-gallery-control:hover .gr-gallery-mark {
+            filter: drop-shadow(0 0 2px #000) drop-shadow(0 1px 3px #000);
+        }
+        .gr-dialog .gr-gallery-control:focus-visible { color: var(--gr-accent); }
+        @media (forced-colors: active) {
+            .gr-dialog .gr-gallery-control:focus-visible {
+                outline: 1px solid Highlight !important; outline-offset: -4px;
+            }
+        }
+        .gr-gallery-viewer[aria-busy="true"] .gr-gallery-step { cursor: progress; }
+        @media (prefers-reduced-motion: no-preference) {
+            .gr-details-gallery img[data-current] { transition: opacity 320ms ease-in-out; }
+            .gr-gallery-expand span { transition: opacity 140ms ease-out; }
+            .gr-gallery-viewer::backdrop { transition: opacity 190ms ease; }
+            @starting-style { .gr-gallery-viewer[open]::backdrop { opacity: 0; } }
+        }
+        .gr-details-dialog :is(.gr-details-facts, .gr-details-text) {
+            font-family: system-ui, sans-serif;
+        }
+        .gr-details-facts {
+            display: grid; grid-template-columns: max-content minmax(0, 1fr);
+            gap: 5px 12px; margin: 0; font-size: 12px; line-height: 1.4;
+        }
+        .gr-details-gallery:not([hidden]) + .gr-details-facts {
+            margin-block-start: 8px; padding-block-start: 7px; border-block-start: 1px solid var(--gr-border);
+        }
+        .gr-details-facts > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+        .gr-details-facts dt { color: var(--gr-muted); }
+        .gr-details-facts dd { min-inline-size: 0; margin: 0; overflow-wrap: anywhere; }
+        .gr-details-text {
+            grid-row: 1; grid-column: 1;
+            margin: 0; padding-inline-end: 4px; white-space: pre-wrap; overflow-wrap: anywhere;
+            font-weight: 400; font-size: 15px; line-height: 1.5;
+        }
+        @media (max-width: 500px) {
+            .gr-details-dialog:has(.gr-details-gallery:not([hidden])) {
+                padding: 11px; gap: 10px; grid-template-columns: minmax(0, 45%) minmax(0, 1fr);
+            }
+            .gr-details-facts { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 5px 6px; font-size: 11px; }
+            .gr-details-text { font-size: 13px; }
+        }
+        .gr-details-text:focus { outline: none; }
+        .gr-dialog .gr-details-collapse {
+            grid-row: 3; grid-column: 1; justify-self: end; align-self: end;
+        }
+        .gr-details-dialog:has(> .gr-details-media[hidden]) .gr-details-collapse { grid-row: 2; }
         .gr-card-outline {
             position: absolute; top: 50%; left: 0; z-index: 2; box-sizing: border-box;
             translate: 0 -50%;
@@ -260,6 +604,7 @@ function startGameRoulette(fontBase64 = "") {
             border: 2px solid var(--gr-accent); border-radius: inherit;
             transition: opacity 120ms ease-out;
         }
+        .gr-field:has(.gr-card-turn) .gr-card-outline > span { visibility: hidden; }
         .gr-field[data-spinning] .gr-card-outline.is-settling > span {
             opacity: .5;
             filter: blur(.5px);
@@ -269,7 +614,7 @@ function startGameRoulette(fontBase64 = "") {
             box-shadow: 0 0 24px color-mix(in srgb, var(--gr-accent) 38%, transparent), 0 8px 24px rgb(0 0 0 / .55);
             opacity: var(--gr-glow-opacity, 1);
         }
-        .gr-footer[data-hide-banner]::before { display: none; }
+        .gr-footer[data-hide-banner] > .gr-winner-backdrop { display: none; }
         .gr-footer[data-hide-icon] .gr-winner-icon, .gr-footer[data-hide-rating] .gr-review-rating { display: none; }
         .gr-pointer {
             position: absolute; z-index: 3; inset-block: 0; inset-inline-start: 50%; width: 0;
@@ -284,6 +629,16 @@ function startGameRoulette(fontBase64 = "") {
         .gr-pointer::before { top: 6px; border-top: 8px solid var(--gr-accent); }
         .gr-pointer::after { bottom: 6px; border-bottom: 8px solid var(--gr-accent); }
         @media (prefers-reduced-motion: no-preference) {
+            .gr-field:not([data-spinning]) .gr-winner:not([data-turned]) .gr-card-art:has(img)::before {
+                content: ''; position: absolute; inset: -20% -60%; z-index: 1; pointer-events: none;
+                --gr-glass-light: color-mix(in srgb, var(--gr-accent) 42%, white);
+                background: linear-gradient(117deg, transparent 40%,
+                    color-mix(in srgb, var(--gr-accent) 22%, transparent) 45%,
+                    color-mix(in srgb, var(--gr-glass-light) 41%, transparent) 50%,
+                    rgb(255 255 255 / .52) 52%,
+                    color-mix(in srgb, var(--gr-glass-light) 22%, transparent) 55%, transparent 60%);
+                animation: gr-winner-glass 4.8s cubic-bezier(.49, .08, .45, .92) -1s infinite;
+            }
             .gr-field:not([data-spinning]):has(.gr-winner:not(.gr-restored)) .gr-pointer {
                 animation: gr-pointer-flash 420ms ease-out;
             }
@@ -299,59 +654,99 @@ function startGameRoulette(fontBase64 = "") {
         @keyframes gr-winner-glow {
             from { opacity: 1; }
         }
+        @keyframes gr-winner-glass {
+            0% { transform: translateX(-67%); }
+            74%, 100% { transform: translateX(67%); }
+        }
         .gr-footer {
-            --gr-chip-fill: color-mix(in srgb, var(--gr-ink) 6%, transparent);
-            --gr-chip-border: color-mix(in srgb, var(--gr-ink) 7%, transparent);
             --gr-chip-height: 31px;
             position: relative; isolation: isolate; display: flex; align-items: center;
             flex-wrap: wrap; justify-content: flex-end; gap: 12px 16px; padding-block-start: 25px;
             box-sizing: border-box; min-block-size: clamp(126px, min(14.1vw, 29vh), 150px);
             align-content: center;
         }
-        .gr-footer::before {
+        .gr-spin-status {
+            position: absolute; inline-size: 1px; block-size: 1px;
+            overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+        }
+        .gr-dice-stage {
+            position: absolute; inset: 0; display: grid; place-items: center;
+            pointer-events: none;
+        }
+        .gr-dice {
+            display: block; inline-size: 56px; block-size: 56px; color: var(--gr-accent);
+        }
+        .gr-winner-backdrop { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+        .gr-winner-backdrop::before {
             content: ''; position: absolute; z-index: -1; pointer-events: none;
             inset: 0 16% 0 0; background: var(--gr-winner-art, none) center 55% / cover;
             filter: blur(22px) saturate(2) brightness(.66); opacity: .55; clip-path: inset(0);
             mask-image: linear-gradient(to right, #000 28%, transparent 96%), linear-gradient(to bottom, #000 34%, transparent 100%);
             mask-composite: intersect;
         }
-        .gr-footer[data-winner-banner]::before {
+        .gr-footer[data-winner-banner] > .gr-winner-backdrop::before {
             inset: 0;
             z-index: -2;
             background: var(--gr-winner-art) center 52% / cover no-repeat;
             filter: saturate(1.32); opacity: 1; mask-image: none;
         }
-        .gr-footer[data-winner-banner]:not([data-hide-banner])::after {
+        .gr-footer[data-winner-banner] > .gr-winner-backdrop::after {
             content: ''; position: absolute; z-index: -1; pointer-events: none; inset: 0;
             background:
-                linear-gradient(90deg, var(--gr-banner-shade),
-                    color-mix(in srgb, var(--gr-banner-shade) 93%, transparent) 17%,
-                    color-mix(in srgb, var(--gr-banner-shade) 14%, transparent) 50%,
-                    color-mix(in srgb, var(--gr-banner-shade) 14%, transparent) 63%,
-                    color-mix(in srgb, var(--gr-banner-shade) 75%, transparent) 85%, var(--gr-banner-shade)),
-                linear-gradient(0deg, var(--gr-banner-shade),
-                    color-mix(in srgb, var(--gr-banner-shade) 60%, transparent) 28%,
-                    color-mix(in srgb, var(--gr-banner-shade) 15%, transparent) 50%,
-                    color-mix(in srgb, var(--gr-banner-shade) 10%, transparent) 75%);
+                linear-gradient(90deg, black,
+                    rgb(0 0 0 / 93%) 17%,
+                    rgb(0 0 0 / 33%) 42%,
+                    transparent 50% 63%,
+                    rgb(0 0 0 / 39%) 72%,
+                    rgb(0 0 0 / 75%) 85%, black),
+                linear-gradient(0deg, black,
+                    rgb(0 0 0 / 60%) 28%,
+                    rgb(0 0 0 / 15%) 50%,
+                    rgb(0 0 0 / 10%) 75%);
         }
-        .gr-dialog[data-darker-banner-color] {
-            --gr-banner-shade: color-mix(in srgb, var(--gr-surface) 35%, black);
-        }
-        .gr-dialog[data-space-theme] { --gr-banner-shade: black; }
-        .gr-dialog .gr-footer > button.gr-action {
+        .gr-dialog button.gr-action {
             display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-            flex: 0 0 auto; min-inline-size: 92px; padding: 0 16px;
+            box-sizing: border-box; flex: 0 0 auto;
+            min-inline-size: 92px; min-block-size: 35px; padding: 0 16px;
             font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
-            border-radius: 999px !important;
+            border: 1px solid var(--gr-chip-border); border-radius: 999px !important;
+            backdrop-filter: blur(8px);
             box-shadow: none !important; text-shadow: none !important;
             background: var(--gr-chip-fill) !important;
             color: var(--gr-ink) !important;
         }
-        .gr-footer > button.gr-action { min-block-size: 35px; }
-        .gr-footer > .gr-action:hover:not(:disabled) {
+        .gr-dialog .gr-action:hover:not(:disabled) {
             background: color-mix(in srgb, var(--gr-ink) 11%, transparent) !important;
         }
-        .gr-dialog .gr-footer > .gr-action:focus-visible { outline: 1px solid var(--gr-accent) !important; outline-offset: 2px; }
+        .gr-dialog .gr-action:focus-visible { outline: 1px solid var(--gr-accent) !important; outline-offset: 2px; }
+        .gr-dialog .gr-action.gr-details-collapse:focus-visible {
+            outline: none !important;
+            background: color-mix(in srgb, var(--gr-ink) 15%, transparent) !important;
+        }
+        .gr-spin { position: relative; }
+        .gr-field[data-spinning] + .gr-footer > .gr-spin { visibility: hidden; }
+        @media (prefers-reduced-motion: no-preference) {
+            .gr-dialog .gr-action:active:not(:disabled, [aria-disabled="true"]) { transform: scale(.97); }
+        }
+        @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+            .gr-spin:hover:not(:disabled)::after {
+                content: ''; position: absolute; inset: 0;
+                border-radius: inherit; pointer-events: none;
+                box-shadow: inset 0 0 2px 1px color-mix(in srgb, var(--gr-accent) 62%, white);
+                mask: linear-gradient(90deg, transparent 32%, rgb(0 0 0 / .28) 40%, black 45% 51%,
+                    rgb(0 0 0 / .28) 56%, transparent 64%) 100% 0 / 250% 100% no-repeat,
+                    linear-gradient(black, rgb(0 0 0 / .78) 20%, rgb(0 0 0 / .24) 37%, transparent 52%);
+                mask-composite: intersect;
+                animation: gr-spin-edge-sweep 760ms ease-out both;
+            }
+        }
+        @keyframes gr-spin-edge-sweep {
+            from { opacity: 0; mask-position: 100% 0, 0 0; }
+            23%, 51% { opacity: 1; }
+            68% { opacity: .65; }
+            85% { opacity: .12; }
+            to { opacity: 0; mask-position: 0% 0, 0 0; }
+        }
         .gr-spin-icon::before { content: "↻"; display: block; font: 18px/1 system-ui, sans-serif; color: var(--gr-accent); }
         .gr-play-icon { color: #a7cc75; }
         .gr-outcome {
@@ -366,15 +761,22 @@ function startGameRoulette(fontBase64 = "") {
         .gr-metrics {
             display: flex; flex: 1 1 auto; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0;
         }
-        .gr-times > span:not(.gr-times-loading), .gr-achievements, .gr-footer > .gr-action {
+        .gr-times > span:not(.gr-times-loading), .gr-achievements, .gr-wishlist-price {
             box-sizing: border-box; min-block-size: var(--gr-chip-height);
             border-radius: 999px; background: var(--gr-chip-fill);
             border: 1px solid var(--gr-chip-border);
             backdrop-filter: blur(8px);
         }
-        .gr-times > span:not(.gr-times-loading), .gr-achievements {
+        .gr-times > span:not(.gr-times-loading), .gr-achievements, .gr-wishlist-price {
             display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px;
             line-height: 16px;
+        }
+        .gr-wishlist-price { gap: 5px; font-size: 13px; white-space: nowrap; }
+        .gr-wishlist-price s { color: var(--gr-muted); font-size: 12px; }
+        .gr-wishlist-price .gr-discount { color: #a7cc75; font-weight: 600; }
+        .gr-dialog[data-wishlist] :is(.gr-metrics, .gr-times) { column-gap: 6px; }
+        .gr-dialog[data-wishlist] :is(.gr-wishlist-price, .gr-achievements, .gr-times > span:not(.gr-times-loading)) {
+            padding-inline: 8px;
         }
         .gr-metric-text { white-space: nowrap; }
         .gr-metric-text strong { margin-inline-start: 2px; }
@@ -492,6 +894,121 @@ function startGameRoulette(fontBase64 = "") {
         return node;
     }
 
+    function makeSpinDiceRenderer(canvas) {
+        const view = canvas.ownerDocument.defaultView;
+        const buffer = canvas.ownerDocument.createElement('canvas');
+        const output = canvas.getContext('2d');
+        const paint = buffer.getContext('2d');
+        if (!output || !paint) return;
+
+        const faceSize = 28;
+        const halfFace = faceSize / 2;
+        const canvasSize = 56;
+        canvas.width = canvas.height = Math.round(canvasSize * view.devicePixelRatio);
+        buffer.width = buffer.height = Math.min(canvas.width, 112) * 3;
+        const scale = buffer.width / canvasSize;
+        output.imageSmoothingQuality = 'high';
+        const style = view.getComputedStyle(canvas);
+        const accent = style.color;
+        const surface = style.getPropertyValue('--gr-surface').trim();
+        // Signed axes give each face's normal and local horizontal and vertical directions.
+        const faces = [
+            [3, 1, 2, 12, [[0, 0]]],
+            [1, -3, 2, 23, [[-7, -7], [7, 7]]],
+            [-2, 1, 3, 30, [[-7, -7], [0, 0], [7, 7]]],
+            [2, 1, -3, 8, [[-7, -7], [7, -7], [-7, 7], [7, 7]]],
+            [-1, 3, 2, 23, [[-7, -7], [7, -7], [0, 0], [-7, 7], [7, 7]]],
+            [-3, -1, 2, 8, [[-7, -8], [7, -8], [-7, 0], [7, 0], [-7, 8], [7, 8]]],
+        ].map(([normal, horizontal, vertical, tint, pips]) => {
+            paint.fillStyle = '#20202a';
+            paint.fillStyle = `color-mix(in srgb, ${accent} ${tint}%, ${surface})`;
+            return {normal, horizontal, vertical, fill: paint.fillStyle, pips};
+        });
+
+        return progress => {
+            const radians = Math.PI / 180;
+            const pitch = (-15 + 720 * progress) * radians;
+            const yaw = (-29 + 1080 * progress) * radians;
+            const roll = (-9 - 360 * progress) * radians;
+            const cosX = Math.cos(pitch), sinX = Math.sin(pitch);
+            const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+            const cosZ = Math.cos(roll), sinZ = Math.sin(roll);
+            const axes = [
+                [cosY * cosZ, cosX * sinZ + sinX * sinY * cosZ],
+                [-cosY * sinZ, cosX * cosZ - sinX * sinY * sinZ],
+                [sinY, -sinX * cosY],
+            ];
+            const axis = index => {
+                const [x, y] = axes[Math.abs(index) - 1];
+                return index > 0 ? [x, y] : [-x, -y];
+            };
+            const center = canvasSize / 2;
+            paint.resetTransform();
+            paint.clearRect(0, 0, buffer.width, buffer.height);
+            // Stroke the projected silhouette once. Separate strokes on every face sparkle at shared edges.
+            const corners = [];
+            for (const x of [-1, 1]) {
+                for (const y of [-1, 1]) {
+                    for (const z of [-1, 1]) {
+                        corners.push([
+                            center + halfFace * (axes[0][0] * x + axes[1][0] * y + axes[2][0] * z),
+                            center + halfFace * (axes[0][1] * x + axes[1][1] * y + axes[2][1] * z),
+                        ]);
+                    }
+                }
+            }
+            corners.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+            const hull = [];
+            const addCorner = (point, minimum) => {
+                while (hull.length >= minimum) {
+                    const a = hull.at(-2), b = hull.at(-1);
+                    if ((b[0] - a[0]) * (point[1] - a[1]) > (b[1] - a[1]) * (point[0] - a[0])) break;
+                    hull.pop();
+                }
+                hull.push(point);
+            };
+            for (const point of corners) addCorner(point, 2);
+            const upperStart = hull.length + 1;
+            for (let index = corners.length - 2; index >= 0; index--) addCorner(corners[index], upperStart);
+            paint.setTransform(scale, 0, 0, scale, 0, 0);
+            const silhouette = new Path2D();
+            silhouette.moveTo(...hull[0]);
+            for (const point of hull.slice(1)) silhouette.lineTo(...point);
+            silhouette.closePath();
+            for (const {normal, horizontal, vertical, fill, pips} of faces) {
+                const [ux, uy] = axis(horizontal);
+                const [vx, vy] = axis(vertical);
+                const facing = ux * vy - uy * vx;
+                if (facing <= 0) continue;
+                const [nx, ny] = axis(normal);
+                paint.setTransform(ux * scale, uy * scale, vx * scale, vy * scale,
+                    (center + halfFace * nx) * scale, (center + halfFace * ny) * scale);
+                paint.globalAlpha = 1;
+                paint.fillStyle = fill;
+                // A fraction of a pixel of overlap closes rasterization seams between faces.
+                paint.fillRect(-halfFace - .2, -halfFace - .2, faceSize + .4, faceSize + .4);
+
+                // Fade the pips of edge-on faces before they shrink to subpixel stripes.
+                paint.globalAlpha = .65 * Math.min(1, facing * 2.5);
+                paint.fillStyle = accent;
+                paint.beginPath();
+                for (const [x, y] of pips) {
+                    paint.moveTo(x + 1.65, y);
+                    paint.arc(x, y, 1.65, 0, 2 * Math.PI);
+                }
+                paint.fill();
+            }
+            paint.setTransform(scale, 0, 0, scale, 0, 0);
+            paint.globalAlpha = .33;
+            paint.strokeStyle = accent;
+            paint.lineWidth = 1.15;
+            paint.lineJoin = 'round';
+            paint.stroke(silhouette);
+            output.clearRect(0, 0, canvas.width, canvas.height);
+            output.drawImage(buffer, 0, 0, canvas.width, canvas.height);
+        };
+    }
+
     // Character coverage of the bundled Germania One font.
     const germaniaCharacters = /^[\u0020-\u007e\u00a0-\u0101\u0112-\u0113\u0116-\u0117\u011a\u0127-\u012b\u0130-\u0135\u0137-\u0138\u013f-\u0144\u014a-\u014c\u0151-\u0154\u0156-\u0159\u0168-\u016b\u016f\u0171\u017f\u01fc-\u01fd\u0237\u02c6-\u02c7\u02d9-\u02da\u02dc-\u02dd\u0307\u03bc\u2013-\u2014\u2018-\u201a\u201c-\u201e\u2022\u2039-\u203a\u2044\u20ac\ufb00-\ufb05]*$/u;
 
@@ -508,7 +1025,9 @@ function startGameRoulette(fontBase64 = "") {
 
     function getSteamRating(game) {
         const appid = Number(game.appid);
-        if (game.app_type !== 1 || !Number.isSafeInteger(appid) || appid <= 0 || appid >= 0x80000000) return;
+        if (game.app_type !== 1 || !Number.isSafeInteger(appid) || appid <= 0 || appid >= 0x80000000) {
+            return Promise.resolve(null);
+        }
         const cached = reviewCache.get(appid);
         if (cached && cached.expires > Date.now()) return cached.request;
 
@@ -559,6 +1078,91 @@ function startGameRoulette(fontBase64 = "") {
         return window.MainWindowBrowserManager?.m_lastLocation?.pathname || "";
     }
 
+    function activeThemeName(doc) {
+        return doc.head.querySelector('link[href^="https://millennium.host/v1/themes/"]')?.href.split('/')[5];
+    }
+
+    function librarySearch(doc) {
+        return doc.querySelector('._20QAC4WMXm8qFE8waUT5oo > .SearchInput, .Container:has(> .AdvancedSearchContainer) > .SearchInput');
+    }
+
+    function applyLibraryPalette(doc, dialog, theme) {
+        const view = doc.defaultView;
+        const search = librarySearch(doc);
+        const selected = doc.querySelector('.SuperNav > .SuperNavMenu.Selected');
+        const style = node => node ? view.getComputedStyle(node) : undefined;
+        const sample = doc.createElement('canvas');
+        sample.width = sample.height = 1;
+        const pixel = sample.getContext('2d', {willReadFrequently: true});
+        if (!pixel) return false;
+
+        const color = value => {
+            value = value?.trim();
+            if (!value || value === 'currentcolor' || !view.CSS.supports('color', value)) return;
+            pixel.clearRect(0, 0, 1, 1);
+            pixel.fillStyle = value;
+            pixel.fillRect(0, 0, 1, 1);
+            const rgba = Array.from(pixel.getImageData(0, 0, 1, 1).data);
+            if (rgba[3]) return rgba;
+        };
+        const mix = (base, tint, amount) => base.slice(0, 3).map((channel, index) =>
+            Math.round(channel + (tint[index] - channel) * amount));
+        const over = (foreground, background) => foreground
+            ? mix(background, foreground, foreground[3] / 255) : background;
+        const backgroundOf = node => {
+            const layers = [];
+            for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
+                const background = color(style(ancestor).backgroundColor);
+                if (!background) continue;
+                if (background[3] === 255) return layers.reduceRight((base, layer) => over(layer, base), background);
+                layers.push(background);
+            }
+        };
+        const luminance = rgb => rgb.slice(0, 3).map(channel => {
+            const value = channel / 255;
+            return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+        }).reduce((sum, channel, index) => sum + channel * [.2126, .7152, .0722][index], 0);
+
+        const surface = backgroundOf(search?.parentElement?.parentElement)
+            ?? backgroundOf(selected?.closest('.TopBar'));
+        if (!surface) return false;
+        const black = [0, 0, 0];
+        const white = [255, 255, 255];
+        const light = luminance(surface) > .18;
+        const input = style(search?.querySelector('input'));
+        const insetPaint = color(input?.backgroundColor);
+        let inset = over(insetPaint, surface);
+        const insetLuminance = luminance(inset);
+        if (light ? insetLuminance < .175 : insetLuminance > .183) inset = surface;
+        if (inset.slice(0, 3).every((channel, index) => channel === surface[index])) {
+            inset = mix(surface, light ? white : black, light ? .06 : .20);
+        }
+        const backgrounds = [luminance(surface), luminance(inset)];
+        const readable = candidate => {
+            const target = light ? black : white;
+            for (let step = 0; step < 20; step++) {
+                const adjusted = mix(candidate, target, step / 20);
+                const text = luminance(adjusted);
+                if (backgrounds.every(base => (Math.max(base, text) + .05) / (Math.min(base, text) + .05) >= 4.5)) return adjusted;
+            }
+            return target;
+        };
+        const textPaint = color(input?.color) ?? color(style(selected)?.color);
+        const ink = readable(textPaint ? over(textPaint, surface) : (light ? black : white));
+        const muted = readable(mix(ink, surface, .30));
+        const active = style(selected?.querySelector('.MenuButton'));
+        const accentPaint = [active?.color, active?.backgroundColor, style(selected)?.backgroundColor,
+            theme.getPropertyValue('--SystemAccentColor')].map(color).find(candidate =>
+            candidate && Math.max(...candidate.slice(0, 3)) - Math.min(...candidate.slice(0, 3)) >= 20);
+        const accent = readable(accentPaint ? over(accentPaint, surface) : (light ? [26, 78, 123] : [102, 192, 244]));
+
+        for (const [name, rgb] of Object.entries({surface, inset, ink, muted, accent})) {
+            dialog.style.setProperty('--gr-' + name, 'rgb(' + rgb.slice(0, 3).join(' ') + ')');
+        }
+        dialog.style.colorScheme = light ? 'light' : 'dark';
+        return true;
+    }
+
     function collectionRoute() {
         const pathname = libraryPath();
         const match = /^\/library\/collection\/([^/]+)\/?$/.exec(pathname || '');
@@ -578,6 +1182,112 @@ function startGameRoulette(fontBase64 = "") {
             }
         }
         return [...games.values()];
+    }
+
+    let wishlistStores;
+    function getWishlistStores() {
+        if (wishlistStores) return wishlistStores;
+        let require;
+        const findStore = method => {
+            if (!require) window.webpackChunksteamui?.push([[Symbol()], {}, runtime => { require = runtime; }]);
+            const factories = Object.entries(require?.m ?? {});
+            const declaration = new RegExp(method + '\\([^)]*\\)\\s*\\{');
+            const entry = factories.find(([, factory]) => declaration.test(Function.prototype.toString.call(factory)));
+            const exports = entry && require(entry[0]);
+            return exports && Object.values(exports).find(value =>
+                typeof value?.prototype?.[method] === 'function' && typeof value.Get === 'function')?.Get();
+        };
+        const account = window.GDynamicStore?.GetWishlistGamesInUserOrder
+            ? window.GDynamicStore : findStore('GetWishlistGamesInUserOrder');
+        const catalog = window.StoreItemCache?.QueueMultipleAppRequests
+            ? window.StoreItemCache : findStore('QueueMultipleAppRequests');
+        if (!account?.GetWishlistGamesInUserOrder || !catalog?.QueueMultipleAppRequests) {
+            throw new Error('Steam wishlist data is unavailable');
+        }
+        return wishlistStores = {account, catalog};
+    }
+
+    async function loadWishlistGames() {
+        const {account, catalog} = getWishlistStores();
+        await account.HintLoad?.();
+        if (account.BIsLoaded && !account.BIsLoaded()) throw new Error('Steam wishlist could not be loaded');
+        const wishlist = account.GetWishlistGamesInUserOrder();
+        if (!Array.isArray(wishlist)) throw new Error('Steam wishlist did not return a game list');
+        const ids = [...new Set(wishlist.map(Number))].filter(id => Number.isSafeInteger(id) && id > 0 && !account.BOwnsApp?.(id));
+        if (!ids.length) return [];
+        const status = await catalog.QueueMultipleAppRequests(ids, {include_assets: true});
+        if (status !== 1 && ids.some(id => !catalog.GetApp(id) && !catalog.BIsAppMissing?.(id))) {
+            throw new Error('Steam did not finish loading wishlist prices');
+        }
+        return ids.flatMap(appid => {
+            const item = catalog.GetApp(appid);
+            if (!item || item.GetAppType() !== 0 || !item.BIsReleased() || !item.GetName()) return [];
+            const offer = item.GetBestPurchaseOption();
+            const priceCents = Number(offer?.final_price_in_cents ?? NaN);
+            if (!offer?.formatted_final_price || !Number.isSafeInteger(priceCents) || priceCents < 0) return [];
+            const assets = item.GetAssets();
+            return [{
+                appid, app_type: 1, display_name: item.GetName(),
+                wishlist: {
+                    priceCents, price: offer.formatted_final_price, originalPrice: offer.formatted_original_price,
+                    discount: Number(offer.discount_pct) || 0,
+                    icon: assets?.GetCommunityIconURL?.(),
+                    cover: assets?.GetLibraryCapsuleURL?.(),
+                    hero: assets?.GetLibraryHeroURL?.(), wide: assets?.GetHeroCapsuleURL?.() || assets?.GetHeaderURL?.(),
+                },
+            }];
+        });
+    }
+
+    async function getWinnerDetails(game) {
+        const appid = Number(game.appid);
+        if (game.app_type !== 1 || !Number.isInteger(appid) || appid <= 0 || appid >= 0x80000000) return null;
+        let timeout;
+        try {
+            const catalog = window.StoreItemCache ?? getWishlistStores().catalog;
+            await Promise.race([
+                catalog.QueueAppRequest(appid, {include_basic_info: true, include_screenshots: true, include_release: true}),
+                new Promise(resolve => { timeout = setTimeout(resolve, 3500); }),
+            ]);
+            const item = catalog.GetApp(appid);
+            const fullDescription = item?.GetShortDescription?.()?.trim() || '';
+            const releaseDate = item?.GetFormattedSteamReleaseDate?.() ?? '';
+            const developer = (item?.GetDeveloperNames?.() ?? []).join(', ');
+            return {fullDescription, releaseDate, developer, screenshots: item?.GetScreenshots?.(true) ?? []};
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
+    function descriptionText(doc, value) {
+        if (typeof value !== 'string') return '';
+        const template = doc.createElement('template');
+        template.innerHTML = value.replace(/<\/?(?:br|p|div|li|ul|ol|h[1-6])\b[^>]*>/gi, ' ');
+        return template.content.textContent.replace(/\s+/gu, ' ').trim();
+    }
+
+    function endsDescription(text) {
+        return /[.!?。！？][»”’"')\]]*$/u.test(text) && !/(?:\.{2,}|…)$/u.test(text);
+    }
+
+    async function getStoreDescription(game, doc, russian) {
+        const appid = Number(game.appid);
+        if (game.app_type !== 1 || !Number.isInteger(appid) || appid <= 0 || appid >= 0x80000000) return null;
+        try {
+            const language = await window.SteamClient?.Settings?.GetCurrentLanguage?.() || (russian ? 'russian' : 'english');
+            const result = await Millennium.callServerMethod?.('game-roulette', 'GetStoreDescription', {app_id: appid, language});
+            const {description, about, screenshots} = typeof result === 'string' ? JSON.parse(result) : result ?? {};
+            return {
+                short: descriptionText(doc, description),
+                about: descriptionText(doc, about),
+                screenshots: Array.isArray(screenshots) ? screenshots.filter(source =>
+                    typeof source === 'string' && /^https:\/\/(?:[\w-]+\.)*steamstatic\.com\//i.test(source)) : [],
+            };
+        } catch {
+            return null;
+        }
     }
 
     const completionCacheKey = 'game-roulette-completion-times';
@@ -631,9 +1341,35 @@ function startGameRoulette(fontBase64 = "") {
         return game.app_type === 1 && Number.isInteger(appid) && appid > 0 && appid < 0x80000000;
     }
 
+    const completionValues = data => [['Main Story', data?.comp_main], ['Main + Extras', data?.comp_plus], ['100%', data?.comp_100]]
+        .filter(([, hours]) => Number.isFinite(hours) && hours > 0);
+
+    let cachedPlaytimesRequest;
+    function loadCachedPlaytimes() {
+        cachedPlaytimesRequest ??= (async () => {
+            try {
+                const response = await Millennium.callServerMethod?.('game-roulette', 'GetCachedCompletionTimes', {});
+                const entries = typeof response === 'string' ? JSON.parse(response) : response;
+                for (const [key, entry] of Object.entries(entries ?? {})) {
+                    if (!/^\d+$/.test(key)) continue;
+                    const appid = Number(key);
+                    if (entry?.notFound === true) {
+                        checkedPlaytimes.add(appid);
+                        checkedDisplayPlaytimes.add(appid);
+                    }
+                    const saved = completionCache.get(appid);
+                    const values = [...new Map([...completionValues(entry?.data), ...(saved?.values ?? [])])];
+                    if (values.length) completionCache.set(appid, {values, savedAt: saved?.savedAt ?? entry.timestamp * 1000});
+                }
+                window.localStorage.setItem(completionCacheKey, JSON.stringify([...completionCache]));
+                window.localStorage.setItem(checkedPlaytimesKey, JSON.stringify([...checkedPlaytimes]));
+                window.localStorage.setItem(checkedDisplayPlaytimesKey, JSON.stringify([...checkedDisplayPlaytimes]));
+            } catch {}
+        })();
+        return cachedPlaytimesRequest;
+    }
+
     async function lookupCompletionTimes(appid, name) {
-        const getValues = data => [['Main Story', data?.comp_main], ['Main + Extras', data?.comp_plus], ['100%', data?.comp_100]]
-            .filter(([, hours]) => Number.isFinite(hours) && hours > 0);
         const read = async request => {
             try {
                 const response = await request();
@@ -646,13 +1382,13 @@ function startGameRoulette(fontBase64 = "") {
             app_id: appid,
             game_name: name,
         }));
-        let values = getValues(payload?.success ? payload.data : null);
+        let values = completionValues(payload?.success ? payload.data : null);
         const hasMainStory = entries => entries.some(([label]) => label === 'Main Story');
         if (!hasMainStory(values)) {
             const lookup = window.HLTBForSteamLookup || (args =>
                 Millennium.callServerMethod?.('hltb-for-millennium', 'GetHltbData', args));
             const backup = await read(() => lookup({app_id: appid, fallback_name: name, force_refresh: false}));
-            const extra = getValues(backup?.success ? backup.data : null);
+            const extra = completionValues(backup?.success ? backup.data : null);
             values = [...new Map([...extra, ...values])];
         }
         values = [...new Map([...(completionCache.get(appid)?.values ?? []), ...values])];
@@ -691,7 +1427,7 @@ function startGameRoulette(fontBase64 = "") {
         const appStore = window.appStore;
         const edition = game.rtStoreAssetModifyTime || 0;
         const local = filename => '/assets/' + id + '/' + filename + '?c=' + edition;
-        const images = [];
+        const images = game.wishlist?.cover ? [game.wishlist.cover] : [];
         try {
             images.push(...(appStore?.GetCustomVerticalCapsuleURLs?.(game) || []));
             images.push(...(appStore?.GetCachedVerticalCapsuleURL?.(game) || []));
@@ -728,11 +1464,44 @@ function startGameRoulette(fontBase64 = "") {
         }
     }
 
+    function getWishlistAchievementCount(game) {
+        const appid = Number(game.appid);
+        const cached = wishlistAchievementCache.get(appid);
+        if (cached) return cached;
+
+        const request = (async () => {
+            try {
+                const response = await Millennium.callServerMethod?.('game-roulette', 'GetWishlistAchievementCount', {app_id: appid});
+                const payload = typeof response === 'string' ? JSON.parse(response) : response;
+                const total = payload?.total;
+                if (Number.isSafeInteger(total) && total > 0) return {total};
+            } catch {}
+            return null;
+        })().then(count => {
+            if (!count && wishlistAchievementCache.get(appid) === request) wishlistAchievementCache.delete(appid);
+            return count;
+        });
+        wishlistAchievementCache.set(appid, request);
+        if (wishlistAchievementCache.size > 128) wishlistAchievementCache.delete(wishlistAchievementCache.keys().next().value);
+        return request;
+    }
+
     async function libraryArtSources(game, kind) {
         const id = Number(game.appid);
         if (!Number.isInteger(id) || id <= 0) return [];
         const images = [];
         const logo = kind === 'logo';
+        if (game.wishlist && !logo) {
+            const {hero, wide} = game.wishlist;
+            if (hero) return [hero, wide].filter(Boolean);
+            let screenshot;
+            try {
+                const {catalog} = getWishlistStores();
+                await catalog.QueueAppRequest(id, {include_assets: true, include_screenshots: true});
+                screenshot = catalog.GetApp(id)?.GetScreenshots(true)?.[0];
+            } catch {}
+            return [screenshot, wide].filter(Boolean);
+        }
         const filename = logo ? 'logo.png' : 'library_hero.jpg';
         const details = window.appDetailsStore;
         try {
@@ -819,6 +1588,7 @@ function startGameRoulette(fontBase64 = "") {
     }
 
     function iconSources(game) {
+        if (game.wishlist) return game.wishlist.icon ? [game.wishlist.icon] : [];
         const store = window.appStore;
         const cached = store?.GetCachedIconURLsForApp?.(game);
         return [...new Set([
@@ -827,20 +1597,44 @@ function startGameRoulette(fontBase64 = "") {
         ].filter(source => typeof source === 'string' && source))];
     }
 
-    function loadArtwork(doc, game, kind = 'cover') {
+    function artworkPath(source) {
+        try {
+            const url = new URL(source, 'https://steamloopback.host/');
+            return url.pathname.replace(/\/{2,}/g, '/');
+        } catch {
+            return source;
+        }
+    }
+
+    function descriptionScreenshots(game, screenshots) {
+        const covers = new Set(artSources(game).map(artworkPath));
+        return [...new Set(screenshots)].filter(source => typeof source === 'string' && !covers.has(artworkPath(source))).slice(0, 3);
+    }
+
+    function descriptionImageSources(source) {
+        if (!URL.canParse(source)) return [source];
+        const url = new URL(source);
+        if (!/^(?:.+\.)?(?:steamstatic\.com|steamcontent\.com|akamaihd\.net)$/.test(url.hostname) ||
+            !/\/ss_[\da-f]+\.jpg$/i.test(url.pathname)) return [source];
+        url.pathname = url.pathname.replace(/\.jpg$/i, '.600x338.jpg');
+        return [url.href, source];
+    }
+
+    function loadArtwork(doc, game, kind = 'cover', candidates) {
         let cache = coverCache.get(doc);
         if (!cache) {
             cache = new Map();
             coverCache.set(doc, cache);
         }
-        const key = [game.appid, game.rt_custom_image_mtime, game.rtStoreAssetModifyTime, kind].join(':');
+        const key = [game.appid, game.rt_custom_image_mtime, game.rtStoreAssetModifyTime, kind,
+            kind === 'screenshot' ? candidates?.at(-1) : ''].join(':');
         const cached = cache.get(key);
         if (cached && cached.expires > Date.now()) return cached.request;
 
         const entry = {expires: Infinity, request: null};
         entry.request = (async () => {
-            const sources = kind === 'cover' ? artSources(game)
-                : kind === 'icon' ? iconSources(game) : await libraryArtSources(game, kind);
+            const sources = candidates ?? (kind === 'cover' ? artSources(game)
+                : kind === 'icon' ? iconSources(game) : await libraryArtSources(game, kind));
             for (const source of sources) {
                 const image = new doc.defaultView.Image();
                 let timeout;
@@ -857,6 +1651,7 @@ function startGameRoulette(fontBase64 = "") {
                     const minHeight = kind === 'icon' ? 16 : 32;
                     if (image.naturalWidth < minWidth || image.naturalHeight < minHeight) continue;
                     if (kind === 'banner' && image.naturalWidth * 9 < image.naturalHeight * 16) continue;
+                    if (kind === 'screenshot' && image.naturalWidth < image.naturalHeight) continue;
                     if (kind === 'logo') {
                         const bounds = getTransparentLogoBounds(doc, image);
                         if (!bounds) continue;
@@ -965,12 +1760,266 @@ function startGameRoulette(fontBase64 = "") {
         osc.stop(now + duration + 0.004);
     }
 
+    function themeSongAvailable() {
+        return Boolean(window.PLUGIN_LIST?.[themeSongPluginId]?.default &&
+            typeof window.MILLENNIUM_API?.ffi === 'function');
+    }
+
+    function muteLibraryTheme(rouletteDocument) {
+        const acquired = new Set();
+        const watchers = [];
+        for (const owner of new Set([document, rouletteDocument])) {
+            const acquire = () => {
+                const player = owner.getElementById('game-theme-song-audio');
+                if (!player || acquired.has(player)) return;
+                let mute = libraryThemeMutes.get(player);
+                if (!mute) {
+                    mute = {
+                        count: 0,
+                        restoreMuted: player.muted,
+                        enforce() {
+                            if (player.muted) return;
+                            mute.restoreMuted = false;
+                            player.muted = true;
+                        },
+                    };
+                    libraryThemeMutes.set(player, mute);
+                    player.addEventListener('volumechange', mute.enforce);
+                    player.muted = true;
+                }
+                mute.count++;
+                acquired.add(player);
+            };
+            const observer = new owner.defaultView.MutationObserver(acquire);
+            // Game Theme Song mounts its audio element directly under the document body.
+            observer.observe(owner.body, {childList: true});
+            acquire();
+            watchers.push(observer);
+        }
+        return () => {
+            for (const observer of watchers) observer.disconnect();
+            for (const player of acquired) {
+                const mute = libraryThemeMutes.get(player);
+                if (--mute.count) continue;
+                player.removeEventListener('volumechange', mute.enforce);
+                player.muted = mute.restoreMuted;
+                libraryThemeMutes.delete(player);
+            }
+        };
+    }
+
+    async function readThemeSongBackend(method, ...args) {
+        const reply = await window.MILLENNIUM_API.ffi(themeSongPluginId, method)(...args);
+        return typeof reply === 'string' ? JSON.parse(reply) : reply;
+    }
+
+    function prepareWinnerTheme(doc, game) {
+        const appid = Number(game.appid);
+        if (!settings.themeSong || !themeSongAvailable() ||
+            !Number.isSafeInteger(appid) || appid <= 0) return;
+
+        const player = doc.createElement('audio');
+        const view = doc.defaultView;
+        player.preload = 'auto';
+        let cancelled = false;
+        let stopping = false;
+        let audioSettings;
+        let refreshing = false;
+        let settingsTimer;
+        let fadeTimer;
+        let launchHook;
+        let lifetimeHook;
+        let cancelRetry;
+        const stop = () => {
+            if (cancelled) return;
+            cancelled = true;
+            cancelRetry?.();
+            view.clearInterval(settingsTimer);
+            view.clearInterval(fadeTimer);
+            launchHook?.unregister?.();
+            lifetimeHook?.unregister?.();
+            player.pause();
+            if (player.hasAttribute('src')) {
+                player.removeAttribute('src');
+                player.load();
+            }
+        };
+        player.addEventListener('ended', stop);
+        player.addEventListener('error', stop);
+
+        const fade = (duration, targetVolume, done) => {
+            view.clearInterval(fadeTimer);
+            fadeTimer = undefined;
+            if (!duration) {
+                player.volume = targetVolume();
+                done?.();
+                return;
+            }
+            const startVolume = player.volume;
+            const startedAt = view.performance.now();
+            fadeTimer = view.setInterval(() => {
+                const fraction = Math.min(1, (view.performance.now() - startedAt) / (duration * 1000));
+                player.volume = startVolume + (targetVolume() - startVolume) * fraction;
+                if (fraction < 1) return;
+                view.clearInterval(fadeTimer);
+                fadeTimer = undefined;
+                done?.();
+            }, 1000 / 30);
+        };
+        const fadeOut = (duration) => {
+            if (cancelled || stopping) return;
+            stopping = true;
+            fade(duration, () => 0, stop);
+        };
+
+        const applyLimit = () => {
+            const limit = audioSettings?.maxSeconds;
+            if (cancelled || stopping || player.paused || !(limit > 0) || player.currentTime < limit) return;
+            if (player.loop) player.currentTime = 0;
+            else fadeOut(audioSettings.fadeSeconds);
+        };
+        player.addEventListener('timeupdate', applyLimit);
+
+        const refreshAudioSettings = async () => {
+            if (cancelled || stopping || refreshing) return;
+            refreshing = true;
+            try {
+                const config = await readThemeSongBackend('get_settings');
+                if (cancelled || stopping || typeof config?.enabled !== 'boolean') return;
+                if (!config.enabled) {
+                    stop();
+                    return;
+                }
+                audioSettings = {
+                    volume: Number.isFinite(config.volume) ? Math.min(1, Math.max(0, config.volume)) : .35,
+                    fadeSeconds: Number.isFinite(config.fade_seconds) ? Math.max(0, config.fade_seconds) : 1.5,
+                    loop: config.loop !== false,
+                    maxSeconds: config.max_seconds,
+                    stopOnLaunch: config.stop_on_launch !== false,
+                };
+                player.loop = audioSettings.loop;
+                if (!player.paused && fadeTimer === undefined) player.volume = audioSettings.volume;
+                applyLimit();
+            } catch {
+                // Keep using the last settings returned by Game Theme Song.
+            } finally {
+                refreshing = false;
+            }
+        };
+
+        const stopForLaunch = () => {
+            if (!audioSettings.stopOnLaunch) return;
+            if (player.paused) stop();
+            else fadeOut(.4);
+        };
+        const watchSteamLaunches = () => {
+            const client = window.SteamClient;
+            launchHook = client?.Apps?.RegisterForGameActionStart?.(stopForLaunch);
+            lifetimeHook = client?.GameSessions?.RegisterForAppLifetimeNotifications?.(event => {
+                if (event?.bRunning && Number(event.unAppID ?? event.appid) === appid) stopForLaunch();
+            });
+        };
+        const startFade = () => {
+            if (cancelled || stopping) return;
+            fade(audioSettings.fadeSeconds, () => audioSettings.volume);
+            settingsTimer = view.setInterval(refreshAudioSettings, 750);
+        };
+
+        const waitForRetry = delay => new Promise(resolve => {
+            const finish = () => {
+                cancelRetry = undefined;
+                resolve();
+            };
+            const timer = view.setTimeout(finish, delay);
+            cancelRetry = () => {
+                view.clearTimeout(timer);
+                finish();
+            };
+        });
+        const findTrack = async forceRefresh => {
+            await refreshAudioSettings();
+            if (cancelled || !settings.themeSong || !themeSongAvailable()) {
+                stop();
+                return;
+            }
+            if (!audioSettings) return;
+            try {
+                const result = await readThemeSongBackend('get_theme_audio', appid, game.display_name, forceRefresh);
+                if (!cancelled && result?.ok && result.url) {
+                    const source = new URL(result.url);
+                    if (source.origin === 'https://steamloopback.host' &&
+                        source.pathname.startsWith('/game_theme_song/')) player.src = source.href;
+                }
+                return result;
+            } catch {
+                // Retry a failed backend request while the result is still open.
+            }
+        };
+        const prefetch = (async () => {
+            let result = await findTrack(false);
+            if (!cancelled && result?.error === 'busy') {
+                await waitForRetry(1500);
+                if (cancelled) return;
+                result = await findTrack(false);
+            }
+            if (!cancelled && result?.ok === false && themeSongMisses.has(result.error)) {
+                return findTrack(true);
+            }
+            return result;
+        })();
+
+        return {
+            stop,
+            async playAfter(delay, stillVisible) {
+                let [result] = await Promise.all([
+                    prefetch,
+                    new Promise(resolve => view.setTimeout(resolve, delay)),
+                ]);
+                let retryDelay = 8000;
+                while (!cancelled && stillVisible() && !result?.ok && !themeSongTerminalErrors.has(result?.error)) {
+                    await waitForRetry(retryDelay);
+                    if (cancelled || !stillVisible()) return;
+                    result = await findTrack(true);
+                    retryDelay = Math.min(retryDelay * 2, 300000);
+                }
+                if (cancelled || !player.hasAttribute('src') || !stillVisible()) return;
+                await refreshAudioSettings();
+                if (cancelled || !stillVisible()) return;
+                const app = window.appStore?.GetAppOverviewByAppID?.(appid);
+                if (audioSettings.stopOnLaunch && (app?.BIsAppRunning?.() || app?.running)) {
+                    stop();
+                    return;
+                }
+                player.volume = audioSettings.fadeSeconds ? 0 : audioSettings.volume;
+                try { watchSteamLaunches(); } catch {}
+                try {
+                    await player.play();
+                    startFade();
+                } catch (error) {
+                    if (cancelled) return;
+                    if (error?.name === 'NotAllowedError') {
+                        player.muted = true;
+                        try {
+                            await player.play();
+                            if (!cancelled) {
+                                player.muted = false;
+                                startFade();
+                            }
+                            return;
+                        } catch {}
+                    }
+                    stop();
+                }
+            },
+        };
+    }
+
     function translateTrack(track, x) {
         const transform = 'translate3d(' + x + 'px, 0, 0)';
         if (track.style.transform !== transform) track.style.transform = transform;
     }
 
-    function animateReel({view, track, reel, startX, endX, duration, firstIndex, winningCard, outline, highlight, placeReel, audio}) {
+    function animateReel({view, track, reel, startX, endX, duration, firstIndex, winningCard, outline, highlight, placeReel, audio, dice}) {
         const [first, second] = track.children;
         const firstCenter = first.offsetLeft + first.offsetWidth / 2;
         const step = second ? second.offsetLeft - first.offsetLeft : first.offsetWidth;
@@ -1038,6 +2087,10 @@ function startGameRoulette(fontBase64 = "") {
         const centerAt = x => Math.round((stageCenter - x - firstCenter) / step);
         const transformAt = x => 'translate3d(' + x + 'px, 0, 0)';
         const keyframes = positions.map(x => ({transform: transformAt(x)}));
+        const drawDice = makeSpinDiceRenderer(dice);
+        drawDice?.(0);
+        const tumbleDice = travel && !view.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        let lastDiceProgress = 0;
         const outlineKeyframes = [];
         const addOutlineFrame = (x, index, offset) => {
             const box = cardBoxes[Math.max(0, Math.min(totalCards - 1, index))];
@@ -1074,6 +2127,13 @@ function startGameRoulette(fontBase64 = "") {
                 }
             }
             const {t, x} = progressAt(now - startTime);
+            if (tumbleDice && drawDice) {
+                const progress = Math.abs(x - startX) / travel;
+                if (progress - lastDiceProgress >= 1 / 1200) {
+                    drawDice(progress);
+                    lastDiceProgress = progress;
+                }
+            }
             if (!sharpening && Math.abs(endX - x) <= sharpnessThreshold) {
                 sharpening = true;
                 winningCard.classList.add('gr-cover-settling');
@@ -1123,21 +2183,400 @@ function startGameRoulette(fontBase64 = "") {
         };
     }
 
+    function bindWinnerTilt(card, tilt, button) {
+        const view = card.ownerDocument.defaultView;
+        const allowMotion = view.matchMedia('(prefers-reduced-motion: no-preference)');
+        const maxAngle = 8;
+        let frame;
+        let pointerX;
+        let pointerY;
+
+        const reset = () => {
+            if (frame !== undefined) view.cancelAnimationFrame(frame);
+            frame = undefined;
+            tilt.removeAttribute('data-tilting');
+        };
+        const update = event => {
+            if (event.pointerType !== 'mouse' || !allowMotion.matches || card.hasAttribute('data-turned')) return;
+            pointerX = event.clientX;
+            pointerY = event.clientY;
+            if (frame !== undefined) return;
+            frame = view.requestAnimationFrame(() => {
+                frame = undefined;
+                const bounds = button.getBoundingClientRect();
+                if (!bounds.width || !bounds.height) return;
+                const x = Math.max(-1, Math.min(1, (pointerX - bounds.left) / bounds.width * 2 - 1));
+                const y = Math.max(-1, Math.min(1, (pointerY - bounds.top) / bounds.height * 2 - 1));
+                tilt.style.setProperty('--gr-tilt-x', (-y * maxAngle).toFixed(2) + 'deg');
+                tilt.style.setProperty('--gr-tilt-y', (x * maxAngle).toFixed(2) + 'deg');
+                tilt.setAttribute('data-tilting', '');
+            });
+        };
+        button.addEventListener('pointerenter', update);
+        button.addEventListener('pointermove', update);
+        button.addEventListener('pointerleave', reset);
+        button.addEventListener('pointercancel', reset);
+        return reset;
+    }
+
+    function bindExpandedDescription(dialog, card, button, face, russian, restoreCover) {
+        const doc = card.ownerDocument;
+        const view = doc.defaultView;
+        const panel = element(doc, 'dialog', 'gr-details-dialog');
+        panel.id = 'gr-expanded-description';
+        panel.setAttribute('aria-label', russian ? 'Описание игры' : 'Game description');
+        const frame = element(doc, 'div', 'gr-details-frame');
+        frame.setAttribute('aria-hidden', 'true');
+        const media = element(doc, 'div', 'gr-details-media');
+        const gallery = element(doc, 'div', 'gr-details-gallery');
+        const expandLabel = russian ? 'Открыть скриншот целиком' : 'View screenshot at full quality';
+        const expand = element(doc, 'button', 'gr-gallery-expand');
+        expand.type = 'button';
+        expand.setAttribute('aria-label', expandLabel);
+        expand.setAttribute('aria-haspopup', 'dialog');
+        const expandIcon = element(doc, 'span', '', '⛶');
+        expandIcon.setAttribute('aria-hidden', 'true');
+        expand.append(expandIcon);
+        const viewer = element(doc, 'dialog', 'gr-gallery-viewer');
+        viewer.setAttribute('aria-label', russian ? 'Скриншот игры' : 'Game screenshot');
+        const closeViewer = element(doc, 'button', 'gr-gallery-control gr-gallery-close');
+        closeViewer.type = 'button';
+        closeViewer.autofocus = true;
+        closeViewer.setAttribute('aria-label', russian ? 'Закрыть скриншот' : 'Close screenshot');
+        const previous = element(doc, 'button', 'gr-gallery-control gr-gallery-step gr-gallery-prev');
+        const next = element(doc, 'button', 'gr-gallery-control gr-gallery-step gr-gallery-next');
+        previous.type = next.type = 'button';
+        previous.setAttribute('aria-label', russian ? 'Предыдущий кадр' : 'Previous screenshot');
+        next.setAttribute('aria-label', russian ? 'Следующий кадр' : 'Next screenshot');
+        for (const control of [closeViewer, previous, next]) {
+            const mark = element(doc, 'span', 'gr-gallery-mark');
+            mark.setAttribute('aria-hidden', 'true');
+            control.append(mark);
+        }
+        viewer.append(closeViewer, previous, next);
+        gallery.hidden = true;
+        const facts = element(doc, 'dl', 'gr-details-facts');
+        facts.hidden = true;
+        media.hidden = true;
+        media.append(gallery, facts);
+        const text = element(doc, 'p', 'gr-details-text');
+        text.tabIndex = -1;
+        const collapse = element(doc, 'button', 'gr-action gr-details-collapse', 'Collapse');
+        collapse.type = 'button';
+        panel.append(frame, text, media, collapse, viewer);
+        dialog.append(panel);
+        button.setAttribute('aria-haspopup', 'dialog');
+        button.setAttribute('aria-controls', panel.id);
+        button.setAttribute('aria-expanded', 'false');
+
+        const allowMotion = view.matchMedia('(prefers-reduced-motion: no-preference)');
+        let closing = false;
+        let galleryTimer;
+        let currentImage = 0;
+        let shots = [];
+        let originals = [];
+        let hovered = false;
+        let originalRequest;
+        let viewerMotion;
+        const originalCache = new Map();
+        let preloading = false;
+        const loadOriginal = (index, priority = 'high') => {
+            const source = originals[index];
+            const cached = originalCache.get(source);
+            if (cached) {
+                if (priority === 'high') cached.image.fetchPriority = 'high';
+                return cached.ready;
+            }
+            const image = new view.Image();
+            image.alt = viewer.getAttribute('aria-label');
+            image.draggable = false;
+            image.fetchPriority = priority;
+            image.src = source;
+            let timeout;
+            const entry = {image, ready: null};
+            entry.ready = Promise.race([image.decode(), new Promise((_, reject) => {
+                timeout = view.setTimeout(reject, 5000);
+            })]).then(() => image, () => {
+                if (originalCache.get(source) === entry) originalCache.delete(source);
+                image.removeAttribute('src');
+                return null;
+            }).finally(() => view.clearTimeout(timeout));
+            originalCache.set(source, entry);
+            return entry.ready;
+        };
+        const preloadOriginal = index => {
+            const source = originals[index];
+            if (preloading || doc.hidden || !panel.open || closing || !source || originalCache.has(source)) return;
+            preloading = true;
+            void loadOriginal(index, 'low').finally(() => { preloading = false; });
+        };
+        const showGalleryShot = index => {
+            if (index === currentImage) return;
+            gallery.querySelector('[data-previous]')?.removeAttribute('data-previous');
+            shots[currentImage].removeAttribute('data-current');
+            shots[currentImage].setAttribute('data-previous', '');
+            currentImage = index;
+            shots[currentImage].setAttribute('data-current', '');
+        };
+        const syncGallery = () => {
+            view.clearInterval(galleryTimer);
+            if (!panel.open || closing || doc.hidden || !allowMotion.matches || shots.length < 2 ||
+                viewer.open || originalRequest || hovered || expand.matches(':focus-visible')) return;
+            galleryTimer = view.setInterval(() => {
+                showGalleryShot((currentImage + 1) % shots.length);
+                preloadOriginal(currentImage);
+            }, 3000);
+        };
+        expand.addEventListener('pointerenter', event => {
+            hovered = event.pointerType === 'mouse';
+            syncGallery();
+        });
+        expand.addEventListener('pointerleave', () => { hovered = false; syncGallery(); });
+        expand.addEventListener('focus', syncGallery);
+        expand.addEventListener('blur', () => queueMicrotask(syncGallery));
+        const showOriginal = async index => {
+            if (!panel.open || closing || viewer.hasAttribute('data-closing') || originalRequest || !originals[index]) return;
+            const opening = !viewer.open;
+            const control = opening ? expand : viewer;
+            const request = {};
+            originalRequest = request;
+            control.removeAttribute('title');
+            control.setAttribute('aria-busy', 'true');
+            syncGallery();
+            try {
+                const image = await loadOriginal(index);
+                if (originalRequest !== request || !panel.isConnected || !panel.open || closing) return;
+                if (!image) {
+                    control.title = russian ? 'Не удалось загрузить оригинал' : 'Could not load the original screenshot';
+                    return;
+                }
+                viewer.querySelector('img')?.remove();
+                viewer.append(image);
+                showGalleryShot(index);
+                if (opening) {
+                    viewer.style.setProperty('--gr-gallery-ratio', String(image.naturalWidth / image.naturalHeight));
+                    viewer.showModal();
+                }
+                if (opening && allowMotion.matches) viewerMotion = viewer.animate(
+                    [{opacity: 0, scale: '.95'}, {opacity: 1, scale: '1'}],
+                    {duration: 220, easing: 'cubic-bezier(.2,.7,.25,1)'});
+                preloadOriginal((currentImage + 1) % originals.length);
+            } finally {
+                if (originalRequest === request) {
+                    originalRequest = undefined;
+                    control.removeAttribute('aria-busy');
+                    syncGallery();
+                }
+            }
+        };
+        const stepViewer = offset => {
+            if (viewer.open && originals.length > 1)
+                void showOriginal((currentImage + offset + originals.length) % originals.length);
+        };
+        expand.addEventListener('click', () => void showOriginal(currentImage));
+        previous.addEventListener('click', () => stepViewer(-1));
+        next.addEventListener('click', () => stepViewer(1));
+        viewer.addEventListener('keydown', event => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            event.preventDefault();
+            stepViewer(event.key === 'ArrowLeft' ? -1 : 1);
+        });
+        const dismissViewer = async () => {
+            if (!viewer.open || viewer.hasAttribute('data-closing')) return;
+            viewer.setAttribute('data-closing', '');
+            originalRequest = undefined;
+            viewer.removeAttribute('aria-busy');
+            if (allowMotion.matches) {
+                const {opacity, scale} = view.getComputedStyle(viewer);
+                viewerMotion?.cancel();
+                viewerMotion = viewer.animate([{opacity, scale}, {opacity: 0, scale: '.96'}],
+                    {duration: 190, easing: 'ease-in', fill: 'forwards'});
+                await viewerMotion.finished.catch(() => {});
+            }
+            if (viewer.open) viewer.close();
+            viewerMotion?.cancel();
+            viewer.removeAttribute('data-closing');
+            viewer.querySelector('img')?.remove();
+        };
+        closeViewer.addEventListener('click', dismissViewer);
+        viewer.addEventListener('cancel', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            void dismissViewer();
+        });
+        viewer.addEventListener('click', event => { if (event.target === viewer) void dismissViewer(); });
+        viewer.addEventListener('close', () => { hovered = false; syncGallery(); });
+        const updateMedia = () => {
+            media.hidden = gallery.hidden && facts.hidden;
+        };
+        const setImages = images => {
+            if (!panel.isConnected) return;
+            originals = images.map(({source}) => source);
+            previous.hidden = next.hidden = originals.length < 2;
+            shots = images.map(({image}) => {
+                const shot = image.cloneNode();
+                shot.alt = '';
+                shot.draggable = false;
+                return shot;
+            });
+            gallery.replaceChildren(...shots, expand);
+            currentImage = 0;
+            shots[0]?.setAttribute('data-current', '');
+            gallery.hidden = !images.length;
+            updateMedia();
+            syncGallery();
+        };
+        const setDetails = details => {
+            if (!panel.isConnected) return;
+            const fields = [['Release date', details?.releaseDate], ['Developer', details?.developer]];
+            for (const [label, value] of fields) {
+                if (!value) continue;
+                const row = element(doc, 'div');
+                row.append(element(doc, 'dt', '', label), element(doc, 'dd', '', value));
+                facts.append(row);
+            }
+            facts.hidden = !facts.childElementCount;
+            updateMedia();
+        };
+        const setDescription = description => {
+            if (!panel.isConnected) return;
+            text.textContent = description ||
+                (russian ? 'Описание игры недоступно.' : 'Game description is unavailable.');
+        };
+        panel.addEventListener('close', syncGallery);
+        doc.addEventListener('visibilitychange', syncGallery);
+        allowMotion.addEventListener('change', syncGallery);
+        const cardFrame = () => {
+            const origin = face.getBoundingClientRect();
+            const target = frame.getBoundingClientRect();
+            const x = origin.left + (origin.width - target.width) / 2 - target.left;
+            const y = origin.top + (origin.height - target.height) / 2 - target.top;
+            return {transform: `translate(${x}px, ${y}px) scale(${origin.width / target.width}, ${origin.height / target.height})`};
+        };
+        let motion;
+        const content = [media, text, collapse];
+        let contentAnimations = [];
+        const cancelAnimations = () => {
+            motion?.cancel();
+            motion = undefined;
+            for (const animation of contentAnimations) animation.cancel();
+            contentAnimations = [];
+        };
+        const open = () => {
+            if (!dialog.open || !panel.isConnected || panel.open || !card.hasAttribute('data-turned')) return;
+            panel.showModal();
+            panel.focus({preventScroll: true});
+            preloadOriginal(currentImage);
+            syncGallery();
+            text.scrollTop = 0;
+            button.setAttribute('aria-expanded', 'true');
+            if (allowMotion.matches) {
+                // Scale the frame and artwork. Text stays in its final typography and position.
+                motion = frame.animate([
+                    {...cardFrame(), opacity: .4, borderColor: 'var(--gr-accent)'},
+                    {transform: 'none', opacity: 1, borderColor: 'var(--gr-details-outline)'},
+                ],
+                    {duration: 210, easing: 'cubic-bezier(.22, .61, .36, 1)'});
+                contentAnimations = content.map(part => part.animate([{opacity: 0}, {opacity: 1}],
+                    {delay: 125, duration: 95, easing: 'ease-out', fill: 'backwards'}));
+            }
+        };
+        const finishClose = () => {
+            originalRequest = undefined;
+            hovered = false;
+            expand.removeAttribute('aria-busy');
+            panel.close();
+            cancelAnimations();
+            closing = false;
+            button.setAttribute('aria-expanded', 'false');
+            restoreCover();
+            if (dialog.open && button.isConnected && !button.hidden) button.focus({preventScroll: true});
+        };
+        const closeDetails = () => {
+            if (!panel.open || closing) return;
+            if (!allowMotion.matches) {
+                finishClose();
+                return;
+            }
+            closing = true;
+            syncGallery();
+            const current = view.getComputedStyle(frame);
+            const start = {transform: current.transform, opacity: Number(current.opacity),
+                boxShadow: current.boxShadow, borderColor: current.borderTopColor};
+            const contentOpacity = content.map(part => Number(view.getComputedStyle(part).opacity));
+            cancelAnimations();
+            // End on the visible reverse face. Fade its larger text before the two faces meet.
+            motion = frame.animate([
+                start,
+                {transform: start.transform, boxShadow: start.boxShadow, offset: .33},
+                {opacity: 1, offset: .78},
+                {...cardFrame(), opacity: 0, boxShadow: '0 0 0 transparent'},
+            ], {
+                duration: 210, easing: 'cubic-bezier(.4, 0, .35, 1)', fill: 'forwards',
+            });
+            contentAnimations = content.map((part, index) => part.animate(
+                [{opacity: contentOpacity[index]}, {opacity: 0}],
+                {duration: 80, easing: 'ease-out', fill: 'forwards'}));
+            void motion.finished.then(finishClose, () => {});
+        };
+        const isRouletteBackdrop = event => {
+            if (event.target !== panel) return false;
+            const inside = bounds => event.clientX >= bounds.left && event.clientX < bounds.right &&
+                event.clientY >= bounds.top && event.clientY < bounds.bottom;
+            return !inside(frame.getBoundingClientRect()) && inside(dialog.getBoundingClientRect());
+        };
+        let pressedBackdrop = false;
+        panel.addEventListener('pointerdown', event => { pressedBackdrop = event.button === 0 && isRouletteBackdrop(event); });
+        panel.addEventListener('pointercancel', () => { pressedBackdrop = false; });
+        panel.addEventListener('click', event => {
+            const clickedBackdrop = pressedBackdrop && event.detail > 0 && isRouletteBackdrop(event);
+            pressedBackdrop = false;
+            if (clickedBackdrop) closeDetails();
+        });
+        collapse.addEventListener('click', closeDetails);
+        panel.addEventListener('cancel', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            closeDetails();
+        });
+        const dispose = () => {
+            view.clearInterval(galleryTimer);
+            doc.removeEventListener('visibilitychange', syncGallery);
+            allowMotion.removeEventListener('change', syncGallery);
+            cancelAnimations();
+            originalCache.clear();
+            viewerMotion?.cancel();
+            if (viewer.open) viewer.close();
+            if (panel.open) panel.close();
+            panel.remove();
+        };
+        return {open, setDescription, setDetails, setImages, dispose};
+    }
+
     function openRoulette(doc, collectionId, trigger) {
         const store = window.collectionStore;
         const view = doc.defaultView;
+        const russian = /^(ru(?:-|$)|russian$)/i.test(doc.documentElement.lang || view.navigator.language);
+        const allGames = {
+            m_strId: allGamesCollectionId,
+            m_strName: /^ru\b/i.test(doc.documentElement.lang || view.navigator.language)
+                ? 'Все игры' : 'All Games',
+            get visibleApps() {
+                return (window.appStore?.allApps ?? []).filter(game => store?.BIsVisible?.(game) ?? true);
+            },
+        };
         let collection;
-        let choices = [];
+        const choices = [allGames];
         try {
             if (collectionId && collectionId !== soundtrackCollectionId) {
                 collection = store?.GetCollection(collectionId);
             }
-            if (!collection) {
-                choices = (store?.userCollections || []).filter(choice => choice.m_strId !== soundtrackCollectionId);
-            }
+            choices.push(...(store?.userCollections ?? []).filter(choice => choice.m_strId !== soundtrackCollectionId));
         } catch {}
+        if (collection && !choices.some(choice => choice.m_strId === collection.m_strId)) {
+            choices.push(collection);
+        }
         const collectionName = choice => {
-            if (!choice) return 'Steam Collections';
             const id = choice.m_strId;
             if (id === 'favorite' || id === 'uncategorized') {
                 return store?.SystemCollectionIdToName?.(id) || choice.m_strName;
@@ -1145,11 +2584,15 @@ function startGameRoulette(fontBase64 = "") {
             return choice.m_strName;
         };
         collection ||= choices.find(choice => choice.m_strId === settings.collectionId)
-            || choices.find(choice => gamesIn(choice).length) || choices[0];
+            || choices.slice(1).find(choice => gamesIn(choice).length) || allGames;
         if (collection?.m_strId && collection.m_strId !== settings.collectionId) {
             settings.collectionId = collection.m_strId;
             saveSettings();
         }
+        let wishlistMode = false;
+        let wishlistGames;
+        let wishlistLoad;
+        let wishlistFailed = false;
         currentDialog.get(doc)?.close();
 
         const dialog = element(doc, 'dialog', 'gr-dialog');
@@ -1157,9 +2600,10 @@ function startGameRoulette(fontBase64 = "") {
         if (enhanced) dialog.classList.add('gr-enhanced');
         const theme = view.getComputedStyle(doc.body);
         const spaceTheme = !enhanced && Boolean(theme.getPropertyValue('--st-background').trim());
-        dialog.toggleAttribute('data-space-theme', spaceTheme);
-        dialog.toggleAttribute('data-darker-banner-color', enhanced ||
-            (!theme.getPropertyValue('--gd-glass').trim() && !spaceTheme));
+        const glassTheme = Boolean(theme.getPropertyValue('--gd-glass').trim());
+        if (!enhanced && !spaceTheme && !glassTheme && activeThemeName(doc)) {
+            applyLibraryPalette(doc, dialog, theme);
+        }
         dialog.setAttribute('aria-labelledby', 'gr-title');
         const head = element(doc, 'header', 'gr-head');
         const titles = element(doc, 'div');
@@ -1168,43 +2612,78 @@ function startGameRoulette(fontBase64 = "") {
         const subtitle = element(doc, 'p');
         titles.append(title, subtitle);
         head.append(titles);
-        let chooser;
-        if (choices.length) {
-            chooser = element(doc, 'select', 'gr-collections');
-            chooser.setAttribute('aria-label', 'Choose a collection');
-            for (const choice of choices) {
-                const option = element(doc, 'option', '', collectionName(choice));
-                option.value = choice.m_strId;
-                chooser.append(option);
-            }
-            chooser.value = collection?.m_strId || "";
-            const picker = element(doc, 'span', 'gr-collection-picker');
-            picker.append(chooser);
-            head.append(picker);
+        const modeSwitch = element(doc, 'span', 'gr-mode-switch');
+        modeSwitch.setAttribute('role', 'group');
+        modeSwitch.setAttribute('aria-label', 'Game source');
+        const libraryModeButton = element(doc, 'button', '', 'Library');
+        const wishlistModeButton = element(doc, 'button', '', 'Wishlist');
+        libraryModeButton.type = wishlistModeButton.type = 'button';
+        libraryModeButton.setAttribute('aria-pressed', 'true');
+        wishlistModeButton.setAttribute('aria-pressed', 'false');
+        modeSwitch.append(libraryModeButton, wishlistModeButton);
+        head.append(modeSwitch);
+        const chooser = element(doc, 'select', 'gr-collections');
+        chooser.setAttribute('aria-label', 'Choose a collection');
+        for (const choice of choices) {
+            const option = element(doc, 'option', '', collectionName(choice));
+            option.value = choice.m_strId;
+            chooser.append(option);
         }
+        chooser.value = collection.m_strId;
+        const picker = element(doc, 'span', 'gr-collection-picker');
+        picker.append(chooser);
+        head.append(picker);
+        const offerPicker = element(doc, 'span', 'gr-collection-picker');
+        offerPicker.hidden = true;
+        const offers = element(doc, 'select', 'gr-collections');
+        offers.setAttribute('aria-label', 'Wishlist discounts');
+        offers.append(new view.Option('All games', 'all'), new view.Option('On sale', 'sale'));
+        offerPicker.append(offers);
+        head.append(offerPicker);
         const quickToggle = element(doc, 'button', 'gr-header-icon gr-quick-toggle');
         const arrow = element(doc, 'span', 'gr-quick-arrow');
         arrow.setAttribute('aria-hidden', 'true');
         quickToggle.append(arrow);
-        quickToggle.setAttribute('aria-label', 'Quick settings');
+        quickToggle.setAttribute('aria-label', 'Spin filters');
         quickToggle.setAttribute('aria-expanded', 'false');
         quickToggle.setAttribute('aria-controls', 'gr-quick-menu');
         const quickMenu = element(doc, 'section', 'gr-quick-menu');
         quickMenu.id = 'gr-quick-menu';
         quickMenu.hidden = true;
-        quickMenu.setAttribute('aria-label', 'Quick settings');
-        quickMenu.append(element(doc, 'h3', '', 'Quick settings'));
-        const quickInputs = new Map();
-        for (const [key, label] of quickSettings) {
-            const row = element(doc, 'label', '', label);
-            const input = element(doc, 'input');
-            input.type = 'checkbox';
-            input.setAttribute('role', 'switch');
-            input.checked = settings[key];
-            input.addEventListener('change', () => setOption(key, input.checked));
-            quickInputs.set(key, input);
-            row.append(input);
-            quickMenu.append(row);
+        quickMenu.setAttribute('aria-label', 'Spin filters');
+        const quickHeading = element(doc, 'h3', '', 'Spin filters');
+        quickMenu.append(quickHeading);
+
+        const settingsDialog = element(doc, 'dialog', 'gr-settings-dialog');
+        settingsDialog.setAttribute('aria-labelledby', 'gr-settings-title');
+        const settingsHeader = element(doc, 'header', 'gr-settings-header');
+        const settingsTitle = element(doc, 'h3', '', 'Roulette settings');
+        settingsTitle.id = 'gr-settings-title';
+        const settingsDone = element(doc, 'button', 'gr-action', 'Done');
+        settingsDone.autofocus = true;
+        settingsDone.addEventListener('click', () => settingsDialog.close());
+        settingsHeader.append(settingsTitle, settingsDone);
+        settingsDialog.append(settingsHeader);
+        const settingSwitches = new Map();
+        for (const [heading, options] of rouletteSettings) {
+            const group = element(doc, 'section', 'gr-settings-group');
+            group.append(element(doc, 'h4', '', heading));
+            for (const [key, label, inverted = false] of options) {
+                const row = element(doc, 'label', 'gr-setting-row', label);
+                const input = element(doc, 'input', 'gr-setting-switch');
+                input.type = 'checkbox';
+                input.setAttribute('role', 'switch');
+                input.checked = settings[key] !== inverted;
+                if (key === 'themeSong' && !themeSongAvailable()) {
+                    input.disabled = true;
+                    row.title = 'Requires an enabled Game Theme Song plugin';
+                }
+                input.addEventListener('change', () => setOption(key, input.checked !== inverted));
+                settingSwitches.set(key, {input, inverted});
+                row.append(input);
+                group.append(row);
+            }
+            settingsDialog.append(group);
         }
         const close = element(doc, 'button', 'gr-close gr-header-icon');
         const closeMark = element(doc, 'span', 'gr-close-mark');
@@ -1214,17 +2693,26 @@ function startGameRoulette(fontBase64 = "") {
         head.append(quickToggle, close, quickMenu);
 
         const field = element(doc, 'div', 'gr-field');
-        field.setAttribute('aria-hidden', 'true');
         const reel = element(doc, 'div', 'gr-reel');
         const track = element(doc, 'div', 'gr-track');
         const empty = element(doc, 'div', 'gr-empty', 'No eligible games in this collection');
         reel.append(track);
         const outline = element(doc, 'div', 'gr-card-outline');
+        outline.setAttribute('aria-hidden', 'true');
         outline.append(element(doc, 'span'));
         outline.hidden = true;
-        field.append(reel, outline, element(doc, 'div', 'gr-pointer'), empty);
+        const pointer = element(doc, 'div', 'gr-pointer');
+        pointer.setAttribute('aria-hidden', 'true');
+        field.append(reel, outline, pointer, empty);
 
         const footer = element(doc, 'footer', 'gr-footer');
+        const winnerBackdrop = element(doc, 'div', 'gr-winner-backdrop');
+        winnerBackdrop.setAttribute('aria-hidden', 'true');
+        const diceStage = element(doc, 'span', 'gr-dice-stage');
+        diceStage.hidden = true;
+        diceStage.setAttribute('aria-hidden', 'true');
+        const dice = element(doc, 'canvas', 'gr-dice');
+        diceStage.append(dice);
         const outcome = element(doc, 'div', 'gr-outcome');
         outcome.setAttribute('role', 'status');
         const result = element(doc, 'p', 'gr-result');
@@ -1232,6 +2720,8 @@ function startGameRoulette(fontBase64 = "") {
         times.hidden = true;
         outcome.append(result);
         const metrics = element(doc, 'div', 'gr-metrics');
+        const wishlistPrice = element(doc, 'span', 'gr-wishlist-price');
+        wishlistPrice.hidden = true;
         const achievements = element(doc, 'span', 'gr-achievements');
         achievements.hidden = true;
         const trophy = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -1247,7 +2737,7 @@ function startGameRoulette(fontBase64 = "") {
         trophy.append(trophyOutline);
         const achievementCount = element(doc, 'span', 'gr-achievement-count');
         achievements.append(trophy, achievementCount);
-        metrics.append(times, achievements);
+        metrics.append(wishlistPrice, times, achievements);
         const filters = element(doc, 'div', 'gr-filters');
         filters.setAttribute('role', 'group');
         filters.setAttribute('aria-label', 'Game filters');
@@ -1284,13 +2774,34 @@ function startGameRoulette(fontBase64 = "") {
         const timeStatus = element(doc, 'p', 'gr-time-status');
         timeStatus.setAttribute('role', 'status');
         timeFilter.append(timeLabel, timeSlider, timeTicks, timeStatus);
-        quickMenu.append(timeFilter);
+        const budgetRow = element(doc, 'label', 'gr-budget');
+        budgetRow.hidden = true;
+        const budget = element(doc, 'input');
+        budget.type = 'number';
+        budget.min = '0';
+        budget.step = '0.01';
+        budget.placeholder = 'Any price';
+        const currencyNote = element(doc, 'small', '', 'Steam currency');
+        currencyNote.id = 'gr-budget-currency';
+        budget.setAttribute('aria-describedby', currencyNote.id);
+        budget.setAttribute('aria-label', 'Max price');
+        budgetRow.append(element(doc, 'span', '', 'Max price'), currencyNote, budget);
+        const quickFooter = element(doc, 'div', 'gr-quick-menu-footer');
+        const openSettings = element(doc, 'button', 'gr-action', 'Roulette settings');
+        openSettings.setAttribute('aria-haspopup', 'dialog');
+        quickFooter.append(openSettings);
+        quickMenu.append(budgetRow, timeFilter, quickFooter);
         const gameAction = element(doc, 'button', 'gr-action');
         const spin = element(doc, 'button', 'gr-action gr-spin', 'Spin');
+        const animatePress = button => {
+            if (view.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+                return button.animate([{transform: 'scale(.97)'}, {transform: 'scale(1)'}], {duration: 180, easing: 'ease-out'});
+            }
+        };
         const spinIcon = element(doc, 'span', 'gr-spin-icon');
         spinIcon.setAttribute('aria-hidden', 'true');
-        footer.append(outcome, metrics, gameAction, spin);
-        dialog.append(head, field, footer);
+        footer.append(winnerBackdrop, outcome, metrics, gameAction, spin, diceStage);
+        dialog.append(head, field, footer, settingsDialog);
         // Isolate layout from host styles and keep reel updates outside library observers.
         // Theme colors still inherit through the host.
         const dialogHost = element(doc, 'div');
@@ -1301,44 +2812,113 @@ function startGameRoulette(fontBase64 = "") {
         const drawnBySelection = new Map();
         let preparedSpin;
         const chosenLimit = () => timeLimits[Number(timeSlider.value)];
-        const basePool = () => gamesIn(collection, installed.checked, neverPlayed.checked);
-        const timeMatches = game => (mainStoryHours(game) ?? Infinity) <= chosenLimit();
-        const spinPool = () => chosenLimit() === Infinity ? basePool() : basePool().filter(timeMatches);
-        const selectionKey = () => JSON.stringify([collection.m_strId || collection.id || collection.m_strName, installed.checked, neverPlayed.checked, timeSlider.value]);
+        const basePool = () => {
+            if (!wishlistMode) return gamesIn(collection, installed.checked, neverPlayed.checked);
+            const maxCents = budget.value === '' || !budget.validity.valid ? Infinity : Math.round(budget.valueAsNumber * 100);
+            return (wishlistGames ?? []).filter(({wishlist}) =>
+                wishlist.priceCents <= maxCents && (offers.value !== 'sale' || wishlist.discount > 0));
+        };
+        const activePool = () => {
+            const games = basePool();
+            const limit = chosenLimit();
+            return limit === Infinity ? games : games.filter(game => (mainStoryHours(game) ?? Infinity) <= limit);
+        };
+        const selectionKey = () => JSON.stringify(wishlistMode
+            ? ['wishlist', offers.value, budget.value, timeSlider.value]
+            : [collection.m_strId || collection.id || collection.m_strName, installed.checked, neverPlayed.checked, timeSlider.value]);
         let timeScan;
+        let spinning = false;
         function renderTimeFilter() {
             const limit = chosenLimit();
             const active = limit !== Infinity;
             timeValue.textContent = active ? 'Up to ' + limit + ' h' : 'Any length';
             timeSlider.setAttribute('aria-valuetext', timeValue.textContent);
-            quickToggle.toggleAttribute('data-time-filter', active);
+            quickToggle.toggleAttribute('data-time-filter', active || (wishlistMode && budget.value !== '' && budget.validity.valid));
             timeStatus.hidden = !active;
             if (!active) return;
             if (timeScan) {
-                const progress = 'Checking playtimes… ' + timeScan.checked + '/' + timeScan.total;
+                const progress = timeScan.checked === undefined ? 'Loading cached playtimes…' :
+                    'Checking playtimes… ' + timeScan.checked + '/' + timeScan.total;
                 timeStatus.textContent = progress;
                 subtitle.textContent = progress;
                 return;
             }
             const unknown = basePool().filter(game => mainStoryHours(game) === undefined).length;
-            timeStatus.textContent = spinPool().length + ' games match · ' + unknown + ' without an estimate';
+            timeStatus.textContent = activePool().length + ' games match · ' + unknown + ' without an estimate';
         }
+        const loadWinnerVisuals = game => {
+            const logoRequest = showLegacyWinnerLogo && settings.winnerLogo ? loadArtwork(doc, game, 'logo') : undefined;
+            return {
+                logoRequest,
+                ratingRequest: settings.steamRating ? getSteamRating(game) : undefined,
+                bannerRequest: settings.winnerBanner ? loadArtwork(doc, game, 'banner') : undefined,
+                iconRequest: !logoRequest && !settings.hideWinnerIcon ? loadArtwork(doc, game, 'icon') : undefined,
+            };
+        };
+        const loadWinnerDescription = async game => {
+            const details = await getWinnerDetails(game);
+            const summary = descriptionText(doc, details?.fullDescription);
+            let storeRequest;
+            const loadStore = () => storeRequest ??= getStoreDescription(game, doc, russian);
+            const loadImages = async screenshots => {
+                const candidates = descriptionScreenshots(game, screenshots);
+                const images = await Promise.all(candidates.map(async source => ({
+                    source, image: await loadArtwork(doc, game, 'screenshot', descriptionImageSources(source)),
+                })));
+                return images.filter(({image}) => image);
+            };
+            const [text, images] = await Promise.all([
+                endsDescription(summary) ? summary : loadStore().then(store => {
+                    if (endsDescription(store?.short ?? '')) return store.short;
+                    const short = store?.short || summary;
+                    const prefix = short.replace(/[\s.…]+$/u, '');
+                    if (store?.about && (!prefix || store.about.startsWith(prefix))) return store.about;
+                    return short;
+                }),
+                loadImages(details?.screenshots ?? []).then(async images => images.length
+                    ? images : loadImages((await loadStore())?.screenshots ?? [])),
+            ]);
+            return {details, text, images};
+        };
         const prepareSpin = games => {
             preparedSpin = undefined;
-            if (!settings.hltb || !games.length) return;
+            if (!games.length || (!wishlistMode && !settings.hltb)) return;
             const selection = selectionKey();
             const drawn = drawnBySelection.get(selection);
             const remaining = games.filter(game => !drawn?.has(game.appid));
             const eligible = remaining.length ? remaining : games;
             const game = random(eligible);
+            if (game.wishlist) {
+                void getWishlistAchievementCount(game);
+                loadWinnerVisuals(game);
+                void loadArtwork(doc, game);
+            }
             preparedSpin = {
                 selection, game, eligibleIds: new Set(eligible.map(item => item.appid)),
-                request: checkedPlaytimes.has(Number(game.appid)) ? undefined : getCompletionTimes(game),
+                request: settings.hltb && !checkedPlaytimes.has(Number(game.appid)) ? getCompletionTimes(game) : undefined,
+                description: loadWinnerDescription(game),
             };
         };
         let winner = null;
+        let winnerTheme;
+        let releaseLibraryTheme;
+        const syncLibraryTheme = () => {
+            if (dialog.open && settings.themeSong && themeSongAvailable()) {
+                releaseLibraryTheme ??= muteLibraryTheme(doc);
+            } else {
+                releaseLibraryTheme?.();
+                releaseLibraryTheme = undefined;
+            }
+        };
+        const stopWinnerTheme = () => {
+            winnerTheme?.stop();
+            winnerTheme = undefined;
+        };
         let refreshWinnerOption;
+        const finishTiming = {duration: 190, easing: 'ease-out'};
+        const finishAnimations = [];
         const clearWinnerArt = () => {
+            for (const animation of finishAnimations.splice(0)) animation.cancel();
             delete footer.dataset.winnerBanner;
             footer.style.removeProperty('--gr-winner-art');
         };
@@ -1353,6 +2933,7 @@ function startGameRoulette(fontBase64 = "") {
         let motion;
         let audio;
         let centered;
+        let clearWinnerTurn;
         let outlineLeft = 0;
         const snapPixel = value => {
             const scale = view.devicePixelRatio || 1;
@@ -1401,69 +2982,171 @@ function startGameRoulette(fontBase64 = "") {
             highlight(initial);
             placeReel(fits ? (reel.clientWidth - track.offsetWidth) / 2 : position(initial));
         };
-        const reset = (prepare = true) => {
-            winner = null;
-            achievements.hidden = true;
-            refreshWinnerOption = undefined;
-            clearTimes();
-            clearWinnerArt();
-            delete result.dataset.winner;
-            const games = timeScan ? [] : spinPool();
-            const preview = timeScan ? basePool() : games;
+        const renderPoolStatus = games => {
             const countLabel = games.length ? games.length.toLocaleString('en-US') + ' games in pool' : '';
-            subtitle.textContent = timeScan ? 'Checking playtimes…' :
-                (chooser ? countLabel : (collectionName(collection) + (countLabel ? ' · ' + countLabel : '')));
-            gameAction.hidden = true;
-            spin.textContent = 'Spin';
-            spin.disabled = !games.length;
-            result.textContent = '';
-            empty.textContent = timeScan ? 'Checking playtimes…' :
-                (collection ? 'No eligible games in this collection' : 'No Steam collections available');
+            subtitle.textContent = wishlistMode && wishlistLoad ? 'Loading wishlist…' : countLabel;
+            spin.disabled = spinning || !games.length;
+            renderTimeFilter();
+        };
+        const renderPoolPreview = games => {
+            const preview = timeScan && !games.length ? basePool() : games;
+            if (timeScan) {
+                empty.textContent = 'Checking playtimes…';
+            } else if (wishlistMode) {
+                empty.textContent = wishlistLoad ? 'Loading wishlist…' :
+                    wishlistFailed ? 'Could not load the wishlist. Select Wishlist to retry.' :
+                    wishlistGames?.length ? 'No games match your wishlist filters' : 'No games available to buy in your wishlist';
+            } else {
+                empty.textContent = collection === allGames ? 'No eligible games in your library' : 'No eligible games in this collection';
+            }
             empty.hidden = Boolean(preview.length);
             reel.hidden = !preview.length;
             field.querySelector('.gr-pointer').hidden = !preview.length;
             draw(preview.slice(0, 9));
             centerPreview();
-            renderTimeFilter();
+        };
+        const reset = (prepare = true) => {
+            stopWinnerTheme();
+            clearWinnerTurn?.();
+            clearWinnerTurn = undefined;
+            winner = null;
+            achievements.hidden = true;
+            wishlistPrice.hidden = true;
+            refreshWinnerOption = undefined;
+            clearTimes();
+            clearWinnerArt();
+            delete result.dataset.winner;
+            gameAction.hidden = true;
+            spin.textContent = 'Spin';
+            result.textContent = '';
+            const games = activePool();
+            renderPoolPreview(games);
+            renderPoolStatus(games);
             if (prepare) prepareSpin(games);
         };
 
         function updateTimePool(prepare = true) {
-            if (timeScan && timeScan.collection === collection && chosenLimit() !== Infinity) {
-                reset(false);
-                return;
-            }
+            const selection = selectionKey();
+            if (timeScan?.selection === selection) return;
             timeScan = undefined;
-            const allGames = chosenLimit() === Infinity ? [] : gamesIn(collection);
-            const pending = allGames.filter(needsPlaytimeCheck);
+            const games = chosenLimit() === Infinity ? [] : basePool();
+            const pending = games.filter(needsPlaytimeCheck);
             if (!pending.length) {
                 reset(prepare);
                 return;
             }
-            const scan = {collection, total: allGames.length, checked: allGames.length - pending.length};
+            const scan = {selection, total: games.length};
             timeScan = scan;
-            reset(false);
+            reset(prepare);
+            let hasMatches = activePool().length > 0;
+            const refresh = finished => {
+                const available = activePool();
+                if (!winner && !spinning && (finished || (!hasMatches && available.length))) {
+                    renderPoolPreview(available);
+                    prepareSpin(available);
+                }
+                hasMatches = available.length > 0;
+                renderPoolStatus(available);
+            };
             void (async () => {
-                for (const game of pending) {
+                await loadCachedPlaytimes();
+                if (timeScan !== scan || !dialog.open) return;
+                const remaining = pending.filter(needsPlaytimeCheck);
+                scan.checked = games.length - remaining.length;
+                if (remaining.length) refresh(false);
+                for (const game of remaining) {
                     if (timeScan !== scan || !dialog.open) return;
                     if (needsPlaytimeCheck(game)) {
                         await getCompletionTimes(game, true);
                     }
                     if (timeScan !== scan || !dialog.open) return;
                     scan.checked++;
-                    renderTimeFilter();
+                    refresh(false);
                 }
                 timeScan = undefined;
-                reset();
+                refresh(true);
             })();
         }
 
+        const fitQuickMenu = () => {
+            const space = dialog.clientHeight - head.offsetTop - quickMenu.offsetTop - 8;
+            quickMenu.style.setProperty('--gr-quick-menu-space', Math.max(0, space) + 'px');
+        };
+        const quickMenuResize = new view.ResizeObserver(fitQuickMenu);
         const setQuickMenuOpen = open => {
+            if (open === !quickMenu.hidden) return;
             quickToggle.setAttribute('aria-expanded', String(open));
             quickMenu.hidden = !open;
+            if (open) {
+                fitQuickMenu();
+                quickMenuResize.observe(dialog);
+                quickMenuResize.observe(head);
+            } else {
+                quickMenuResize.disconnect();
+            }
         };
+        const selectMode = wishlist => {
+            if (wishlist === wishlistMode && !wishlistFailed) return;
+            wishlistMode = wishlist;
+            dialog.toggleAttribute('data-wishlist', wishlist);
+            title.textContent = wishlist ? 'Wishlist Roulette' : 'Game Roulette';
+            libraryModeButton.setAttribute('aria-pressed', String(!wishlist));
+            wishlistModeButton.setAttribute('aria-pressed', String(wishlist));
+            picker.hidden = filters.hidden = wishlist;
+            offerPicker.hidden = budgetRow.hidden = !wishlist;
+            quickHeading.hidden = wishlist;
+            const limit = wishlist ? settings.wishlistMainStoryLimit : settings.mainStoryLimit;
+            timeSlider.value = timeLimits[limit] === undefined ? timeSlider.max : String(limit);
+            setQuickMenuOpen(false);
+            if (wishlist && !wishlistGames && !wishlistLoad) {
+                wishlistFailed = false;
+                wishlistLoad = loadWishlistGames().then(games => {
+                    wishlistGames = games;
+                }).catch(error => {
+                    wishlistFailed = true;
+                    console.warn('Game Roulette could not load the wishlist', error);
+                }).finally(() => {
+                    wishlistLoad = undefined;
+                    if (dialog.open && wishlistMode) updateTimePool();
+                });
+            }
+            updateTimePool();
+        };
+        libraryModeButton.addEventListener('click', () => selectMode(false));
+        wishlistModeButton.addEventListener('click', () => selectMode(true));
+        offers.addEventListener('change', () => updateTimePool());
+        budget.addEventListener('change', () => updateTimePool());
         quickToggle.addEventListener('click', () => setQuickMenuOpen(quickMenu.hidden));
+        openSettings.addEventListener('click', () => {
+            setQuickMenuOpen(false);
+            settingsDialog.showModal();
+        });
+        settingsDialog.addEventListener('cancel', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            settingsDialog.close();
+        });
+        settingsDialog.addEventListener('close', () => {
+            if (dialog.open) quickToggle.focus({preventScroll: true});
+        });
+        const isBackdrop = event => {
+            if (event.target !== dialog) return false;
+            const {left, right, top, bottom} = dialog.getBoundingClientRect();
+            return event.clientX < left || event.clientX >= right ||
+                event.clientY < top || event.clientY >= bottom;
+        };
+        let pressedBackdrop = false;
+        dialog.addEventListener('pointerdown', event => {
+            pressedBackdrop = event.button === 0 && isBackdrop(event);
+        });
+        dialog.addEventListener('pointercancel', () => { pressedBackdrop = false; });
         dialog.addEventListener('click', event => {
+            const dismiss = pressedBackdrop && event.detail > 0 && isBackdrop(event);
+            pressedBackdrop = false;
+            if (dismiss) {
+                dialog.close();
+                return;
+            }
             if (!quickToggle.contains(event.target) && !quickMenu.contains(event.target)) setQuickMenuOpen(false);
         });
         dialog.addEventListener('cancel', event => {
@@ -1473,13 +3156,17 @@ function startGameRoulette(fontBase64 = "") {
             quickToggle.focus();
         });
         const updateOptions = (key, value) => {
-            const input = quickInputs.get(key);
-            if (input) input.checked = value;
+            const toggle = settingSwitches.get(key);
+            if (toggle) toggle.input.checked = value !== toggle.inverted;
             footer.toggleAttribute('data-hide-banner', !settings.winnerBanner);
             footer.toggleAttribute('data-hide-rating', !settings.steamRating);
             footer.toggleAttribute('data-hide-icon', settings.hideWinnerIcon);
             footer.toggleAttribute('data-hide-achievements', settings.hideAchievements);
             if (key === 'hltb' && !value) clearTimes();
+            else if (key === 'themeSong') {
+                if (!value) stopWinnerTheme();
+                syncLibraryTheme();
+            }
             else if (key) refreshWinnerOption?.(key);
         };
         const positionDialog = () => {
@@ -1494,10 +3181,16 @@ function startGameRoulette(fontBase64 = "") {
         view.addEventListener('resize', positionDialog);
         close.addEventListener('click', () => dialog.close());
         dialog.addEventListener('close', () => {
+            if (settingsDialog.open) settingsDialog.close();
             timeScan = undefined;
+            clearWinnerTurn?.();
+            quickMenuResize.disconnect();
             settingChanges.delete(updateOptions);
             view.removeEventListener('resize', positionDialog);
             clearTimes();
+            stopWinnerTheme();
+            releaseLibraryTheme?.();
+            releaseLibraryTheme = undefined;
             motion?.cancel();
             if (audio) void audio.context.close().catch(() => {});
             resize?.disconnect();
@@ -1512,11 +3205,11 @@ function startGameRoulette(fontBase64 = "") {
             updateTimePool();
         });
         timeSlider.addEventListener('change', () => {
-            settings.mainStoryLimit = Number(timeSlider.value);
+            settings[wishlistMode ? 'wishlistMainStoryLimit' : 'mainStoryLimit'] = Number(timeSlider.value);
             saveSettings();
             updateTimePool();
         });
-        chooser?.addEventListener('change', () => {
+        chooser.addEventListener('change', () => {
             collection = choices.find(choice => choice.m_strId === chooser.value);
             if (collection) {
                 settings.collectionId = collection.m_strId;
@@ -1525,8 +3218,23 @@ function startGameRoulette(fontBase64 = "") {
             updateTimePool();
         });
         gameAction.addEventListener('click', async () => {
-            if (!winner) return;
-            const {appid, installed} = winner;
+            const selected = winner;
+            if (!selected || gameAction.hasAttribute('aria-disabled')) return;
+            const press = animatePress(gameAction);
+            if (press) {
+                // Give the press time to render before Steam opens another window or closes this dialog.
+                gameAction.setAttribute('aria-disabled', 'true');
+                await press.finished.catch(() => {});
+                gameAction.removeAttribute('aria-disabled');
+                if (!dialog.open || winner !== selected) return;
+            }
+            stopWinnerTheme();
+            const {appid, installed} = selected;
+            if (selected.wishlist) {
+                dialog.close();
+                view.location.href = 'steam://store/' + appid;
+                return;
+            }
             if (!installed) {
                 const installs = window.SteamClient?.Installs;
                 if (installs?.OpenInstallWizard) {
@@ -1552,10 +3260,7 @@ function startGameRoulette(fontBase64 = "") {
             }
         });
 
-        const runSpin = async (restored, restoreFocus = false) => {
-            if (timeScan) return;
-            const games = spinPool();
-            if (!games.length) { reset(); return; }
+        const showSpin = async (games, restored) => {
             const selection = selectionKey();
             let drawn = drawnBySelection.get(selection);
             if (!drawn) {
@@ -1567,33 +3272,34 @@ function startGameRoulette(fontBase64 = "") {
                 drawn.clear();
                 eligible = games;
             }
-            const prepared = !restored && settings.hltb && preparedSpin?.selection === selection
+            const prepared = !restored && (wishlistMode || settings.hltb) && preparedSpin?.selection === selection
                 && preparedSpin.eligibleIds.size === eligible.length
                 && eligible.every(game => preparedSpin.eligibleIds.has(game.appid)) ? preparedSpin : undefined;
             preparedSpin = undefined;
             const selected = restored ?? (prepared ? eligible.find(game => game.appid === prepared.game.appid) : random(eligible));
+            stopWinnerTheme();
+            const theme = restored ? undefined : prepareWinnerTheme(doc, selected);
+            winnerTheme = theme;
+            const achievementRequest = selected.wishlist ? getWishlistAchievementCount(selected) : getAchievementCount(selected);
             const request = settings.hltb ? prepared?.request ?? getCompletionTimes(selected) : undefined;
-            const achievementRequest = getAchievementCount(selected);
-            let ratingRequest = settings.steamRating ? getSteamRating(selected) : undefined;
-            let bannerRequest = settings.winnerBanner ? loadArtwork(doc, selected, 'banner') : undefined;
-            const logoRequest = showLegacyWinnerLogo && settings.winnerLogo ? loadArtwork(doc, selected, 'logo') : undefined;
-            let iconRequest = !logoRequest && !settings.hideWinnerIcon ? loadArtwork(doc, selected, 'icon') : undefined;
+            let {logoRequest, ratingRequest, bannerRequest = loadArtwork(doc, selected, 'banner'), iconRequest} =
+                loadWinnerVisuals(selected);
+            const descriptionRequest = prepared?.description ?? loadWinnerDescription(selected);
             const hasPreviousResult = Boolean(winner);
+            clearWinnerTurn?.();
+            clearWinnerTurn = undefined;
             winner = null;
             achievements.hidden = true;
+            wishlistPrice.hidden = true;
             refreshWinnerOption = undefined;
             clearTimes();
             clearWinnerArt();
             delete result.dataset.winner;
-            spin.disabled = true;
-            timeFilter.disabled = true;
-            installed.disabled = true;
-            neverPlayed.disabled = true;
-            if (chooser) chooser.disabled = true;
             gameAction.hidden = true;
-            result.textContent = 'Spinning…';
+            result.textContent = '';
 
             const duration = restored || games.length === 1 ? 0 : nextSpinDuration();
+            const revealWinner = duration > 0 && view.matchMedia('(prefers-reduced-motion: no-preference)').matches;
             const firstIndex = 4;
             const cardsPerSecond = 6;
             const winnerIndex = firstIndex + Math.round(duration / 1000 * cardsPerSecond);
@@ -1640,29 +3346,91 @@ function startGameRoulette(fontBase64 = "") {
             if (duration) {
                 outline.classList.remove('is-settling');
                 field.setAttribute('data-spinning', '');
-                highlight(firstCard);
-                placeReel(startX);
-                motion = animateReel({view, track, reel, startX, endX, duration, firstIndex, winningCard, outline, highlight, placeReel, audio});
-                const completed = await motion.finished;
-                motion = undefined;
-                field.removeAttribute('data-spinning');
-                if (!completed) return;
+                diceStage.hidden = false;
+                result.append(element(doc, 'span', 'gr-spin-status', 'Spinning…'));
+                try {
+                    highlight(firstCard);
+                    placeReel(startX);
+                    motion = animateReel({view, track, reel, startX, endX, duration, firstIndex, winningCard, outline, highlight, placeReel, audio, dice});
+                    if (!await motion.finished) return;
+                } finally {
+                    motion = undefined;
+                    diceStage.hidden = true;
+                    field.removeAttribute('data-spinning');
+                }
             }
             if (!dialog.open) return;
             const finalX = reel.clientWidth === landingWidth ? endX : landingPosition(winningCard);
             highlight(winningCard);
             if (!duration || finalX !== endX) placeReel(finalX, finalX);
             winningCard.classList.add('gr-winner');
+            const art = winningCard.firstElementChild;
+            const cardTilt = element(doc, 'div', 'gr-card-tilt');
+            const cardTurn = element(doc, 'div', 'gr-card-turn');
+            const description = element(doc, 'div', 'gr-card-description');
+            const orbit = element(doc, 'div', 'gr-card-orbit');
+            orbit.setAttribute('aria-hidden', 'true');
+            orbit.append(element(doc, 'span', 'gr-orbit-die'));
+            for (let index = 0; index < 4; index++) orbit.append(element(doc, 'span', 'gr-orbit-star'));
+            const backTitle = element(doc, 'p', 'gr-card-back-title', 'Game Roulette');
+            description.setAttribute('aria-hidden', 'true');
+            description.append(orbit, backTitle);
+            cardTurn.append(art, description);
+            cardTilt.append(cardTurn);
+            const turnButton = element(doc, 'button', 'gr-card-turn-button');
+            turnButton.type = 'button';
+            const descriptionLabel = russian ? 'Открыть описание игры' : 'Open game description';
+            turnButton.setAttribute('aria-label', descriptionLabel);
+            turnButton.title = descriptionLabel;
+            const resetTilt = bindWinnerTilt(winningCard, cardTilt, turnButton);
+            const restoreCover = () => winningCard.removeAttribute('data-turned');
+            const expanded = bindExpandedDescription(dialog, winningCard, turnButton, description, russian, restoreCover);
+            const descriptionReady = descriptionRequest.then(({details, text, images}) => {
+                expanded.setDetails(details);
+                expanded.setDescription(text);
+                expanded.setImages(images);
+            });
+            let openingDescription = false;
+            turnButton.addEventListener('click', async () => {
+                if (openingDescription || winningCard.hasAttribute('data-turned')) return;
+                openingDescription = true;
+                try {
+                    await descriptionReady;
+                    if (!dialog.open || !turnButton.isConnected) return;
+                    resetTilt();
+                    winningCard.setAttribute('data-turned', '');
+                    const flip = description.getAnimations().find(animation => animation.transitionProperty === 'transform');
+                    if (flip) await flip.finished.catch(() => {});
+                    expanded.open();
+                } finally {
+                    openingDescription = false;
+                }
+            });
+            winningCard.append(turnButton, cardTilt);
+            clearWinnerTurn = () => {
+                resetTilt();
+                restoreCover();
+                winningCard.replaceChildren(art);
+                expanded.dispose();
+            };
             if (restored) winningCard.classList.add('gr-restored');
             else {
+                const hasFinishSound = settings.sound && audio?.context.state === 'running';
                 playSoftTone(audio, 520, .044, finishPeakGain);
                 playSoftTone(audio, 618, .064, .010, .052);
+                void theme?.playAfter(hasFinishSound ? 140 : 0, () => dialog.open && winnerTheme === theme);
             }
+            let backdropAnimation;
             const showArt = (image, banner) => {
                 if (!image || !dialog.open || !track.contains(winningCard) || !winningCard.classList.contains('gr-winner')) return;
                 if (!banner && footer.hasAttribute('data-winner-banner')) return;
                 footer.toggleAttribute('data-winner-banner', banner);
                 footer.style.setProperty('--gr-winner-art', 'url(' + JSON.stringify(image.src) + ')');
+                if (revealWinner && settings.winnerBanner) {
+                    backdropAnimation?.cancel();
+                    backdropAnimation = winnerBackdrop.animate([{opacity: 0}, {opacity: 1}], finishTiming);
+                    finishAnimations.push(backdropAnimation);
+                }
             };
             void loadArtwork(doc, selected).then(cover => showArt(cover, false));
             winner = selected;
@@ -1686,8 +3454,10 @@ function startGameRoulette(fontBase64 = "") {
             void achievementRequest.then(progress => {
                 if (!progress || !isCurrentWinner()) return;
                 const { unlocked, total } = progress;
-                achievementCount.textContent = unlocked + '/' + total;
-                achievements.title = unlocked + ' of ' + total + ' Steam achievements unlocked';
+                achievementCount.textContent = unlocked === undefined ? String(total) : unlocked + '/' + total;
+                achievements.title = unlocked === undefined
+                    ? total + ' Steam achievements'
+                    : unlocked + ' of ' + total + ' Steam achievements unlocked';
                 achievements.hidden = false;
             });
             void logoRequest?.then(logo => {
@@ -1728,8 +3498,13 @@ function startGameRoulette(fontBase64 = "") {
                     if (!values.length) times.textContent = 'HLTB time unavailable';
                     for (const [label, hours] of values) {
                         const metric = element(doc, 'span');
-                        const text = element(doc, 'span', 'gr-metric-text', label);
-                        text.append(' ', element(doc, 'strong', '', hours.toLocaleString('en-US', {maximumFractionDigits: 1}) + ' h'));
+                        const shortLabel = selected.wishlist
+                            ? ({'Main Story': 'Story', 'Main + Extras': 'Story+'})[label] ?? label
+                            : label;
+                        const time = hours.toLocaleString('en-US', {maximumFractionDigits: 1}) + ' h';
+                        const text = element(doc, 'span', 'gr-metric-text', shortLabel);
+                        text.append(' ', element(doc, 'strong', '', time));
+                        if (shortLabel !== label) metric.title = label + ' · ' + time;
                         metric.append(text);
                         times.append(metric);
                     }
@@ -1744,7 +3519,6 @@ function startGameRoulette(fontBase64 = "") {
                 }
                 if (key === 'winnerBanner' && settings.winnerBanner && !bannerShown) {
                     bannerShown = true;
-                    bannerRequest ??= loadArtwork(doc, selected, 'banner');
                     void bannerRequest.then(banner => showArt(banner, true));
                 }
                 if (key === 'steamRating' && settings.steamRating && !ratingShown) {
@@ -1766,14 +3540,19 @@ function startGameRoulette(fontBase64 = "") {
                     });
                 }
             };
-            for (const [key] of quickSettings) refreshWinnerOption(key);
-            installed.disabled = false;
-            neverPlayed.disabled = false;
-            timeFilter.disabled = false;
-            if (chooser) chooser.disabled = false;
-            spin.disabled = false;
+            for (const key of settingSwitches.keys()) refreshWinnerOption(key);
             spin.replaceChildren(spinIcon, 'Spin again');
-            if (selected.installed) {
+            if (selected.wishlist) {
+                const {price, originalPrice, discount} = selected.wishlist;
+                wishlistPrice.replaceChildren();
+                if (discount > 0 && originalPrice && originalPrice !== price) {
+                    wishlistPrice.append(element(doc, 's', '', originalPrice));
+                }
+                wishlistPrice.append(element(doc, 'strong', '', price));
+                if (discount > 0) wishlistPrice.append(element(doc, 'span', 'gr-discount', '−' + discount + '%'));
+                wishlistPrice.hidden = false;
+                gameAction.textContent = 'Open Store Page';
+            } else if (selected.installed) {
                 const playIcon = element(doc, 'span', 'gr-play-icon', '▶');
                 playIcon.setAttribute('aria-hidden', 'true');
                 gameAction.replaceChildren(playIcon, 'Play');
@@ -1782,10 +3561,50 @@ function startGameRoulette(fontBase64 = "") {
             }
             gameAction.disabled = false;
             gameAction.hidden = false;
-            if (restoreFocus) spin.focus({preventScroll: true});
-            prepareSpin(spinPool());
+            if (revealWinner) {
+                for (const control of [outcome, metrics, gameAction, spin]) {
+                    finishAnimations.push(control.animate([
+                        {opacity: 0, translate: '0 3px'},
+                        {opacity: 1, translate: '0 0'},
+                    ], finishTiming));
+                }
+            }
+            prepareSpin(activePool());
+            return true;
         };
-        spin.addEventListener('click', event => { void runSpin(undefined, event.detail === 0); });
+        const runSpin = async (restored, restoreFocus = false) => {
+            if (spinning || spin.disabled) return;
+            const games = activePool();
+            if (!games.length) { reset(); return; }
+            spinning = spin.disabled = true;
+            timeFilter.disabled = true;
+            installed.disabled = true;
+            neverPlayed.disabled = true;
+            chooser.disabled = true;
+            libraryModeButton.disabled = wishlistModeButton.disabled = offers.disabled = budget.disabled = true;
+            try {
+                const finished = await showSpin(games, restored);
+                if (!finished && dialog.open) reset();
+            } catch (error) {
+                console.error('Game Roulette could not finish the spin', error);
+                if (dialog.open) reset();
+            } finally {
+                spinning = false;
+                if (dialog.open) {
+                    chooser.disabled = false;
+                    libraryModeButton.disabled = wishlistModeButton.disabled = offers.disabled = budget.disabled = false;
+                    installed.disabled = false;
+                    neverPlayed.disabled = false;
+                    timeFilter.disabled = false;
+                    spin.disabled = !activePool().length;
+                    if (restoreFocus && !spin.disabled) spin.focus({preventScroll: true});
+                }
+            }
+        };
+        spin.addEventListener('click', event => {
+            animatePress(spin);
+            void runSpin(undefined, event.detail === 0);
+        });
         const resize = new doc.defaultView.ResizeObserver(() => {
             if (!dialog.open || motion) return;
             measureOutline();
@@ -1800,13 +3619,45 @@ function startGameRoulette(fontBase64 = "") {
         resize.observe(reel);
         currentDialog.set(doc, dialog);
         dialog.showModal();
+        syncLibraryTheme();
         const lastAppId = collection ? lastWinnerBySelection.get(selectionKey()) : undefined;
         const restored = lastAppId === undefined ? undefined
-            : spinPool().find(game => game.appid === lastAppId);
+            : activePool().find(game => game.appid === lastAppId);
         updateTimePool(!restored);
-        if (restored && !timeScan) void runSpin(restored);
+        if (restored) void runSpin(restored, true);
         positionDialog();
         (spin.disabled ? close : spin).focus();
+    }
+
+    function updateLibraryMenu() {
+        const popups = window.g_PopupManager?.GetPopups();
+        const main = popups?.find(view => view.m_strName?.startsWith('SP Desktop'))?.m_popup?.document;
+        const popup = popups?.find(view => view.m_popup?.document?.title === 'Library Supernav')?.m_popup;
+        const menu = popup?.document;
+        if (!menu?.body) return;
+        if (!observedLibraryMenus.has(menu)) {
+            observedLibraryMenus.add(menu);
+            new popup.MutationObserver(updateLibraryMenu).observe(menu.body, {subtree: true, childList: true});
+        }
+        const existing = menu.querySelector('.gr-library-menu-item');
+        if (!main?.documentElement.hasAttribute('data-gr-library-menu')) {
+            existing?.remove();
+            return;
+        }
+        if (existing) return;
+        const item = menu.querySelector('.contextMenuContents > [role="menuitem"]');
+        if (!item) return;
+        const button = element(menu, 'button', item.className + ' gr-library-menu-item', 'Game Roulette');
+        button.type = 'button';
+        button.setAttribute('role', 'menuitem');
+        button.style.cssText = 'display:block;width:100%;text-align:start;font:inherit;border:0;color:inherit';
+        button.addEventListener('click', () => {
+            const libraryTab = main.querySelector('.SuperNav > .SuperNavMenu.Selected .MenuButton');
+            if (!libraryTab || !libraryPath().startsWith('/library/')) return;
+            popup.SteamClient?.Window?.HideWindow?.();
+            openRoulette(main, collectionRoute(), libraryTab);
+        });
+        item.parentElement.append(button);
     }
 
     function attach(doc) {
@@ -1820,34 +3671,71 @@ function startGameRoulette(fontBase64 = "") {
             void face.load().catch(() => doc.fonts.delete(face));
         }
         let queued = false;
+        let observedLink;
+        let observedSearch;
+        const layoutSize = new doc.defaultView.ResizeObserver(() => schedule());
+        const watchLayout = (link, row) => {
+            if (link === observedLink && row === observedSearch) return;
+            layoutSize.disconnect();
+            if (link) layoutSize.observe(link);
+            if (row) layoutSize.observe(row);
+            observedLink = link;
+            observedSearch = row;
+        };
+        const visible = node => node?.checkVisibility({checkOpacity: true, checkVisibility: true});
+        const setMenuFallback = value => {
+            if (doc.documentElement.hasAttribute('data-gr-library-menu') === value) return;
+            doc.documentElement.toggleAttribute('data-gr-library-menu', value);
+            updateLibraryMenu();
+        };
         const mount = () => {
             queued = false;
             const existing = doc.querySelector('.gr-roulette-item');
             if (!libraryPath().startsWith('/library/')) {
                 existing?.remove();
+                watchLayout(null, null);
+                setMenuFallback(false);
                 currentDialog.get(doc)?.close();
                 return;
             }
 
             const enhancedTop = doc.querySelector('body.se-header-actions-ready .se-list-top:not(.gr-enhanced-trigger)');
+            const link = enhancedTop ? null : doc.querySelector('a[href$="/library/collections"]');
+            const activeTheme = activeThemeName(doc);
+            const useSearch = !enhancedTop && activeTheme && !['glass-dusk', 'Steam', 'Steam-Enhanced'].includes(activeTheme);
+            const search = useSearch ? librarySearch(doc) : null;
+            const searchRow = search?.parentElement;
+            watchLayout(link, searchRow);
+            let searchSlot = null;
+            if (search?.querySelector('input') && visible(search)) {
+                const rowStyle = doc.defaultView.getComputedStyle(searchRow);
+                const columnGap = Number.parseFloat(rowStyle.columnGap) || 0;
+                const occupied = existing?.matches('.gr-search-trigger') && existing.parentElement === searchRow;
+                const currentWidth = search.getBoundingClientRect().width;
+                const usableWidth = occupied ? currentWidth : currentWidth - 30 - columnGap;
+                if (rowStyle.display.includes('flex') && rowStyle.flexDirection === 'row' &&
+                    rowStyle.flexWrap === 'nowrap' && usableWidth >= 132) searchSlot = search;
+            }
+            const nativeItem = !searchSlot && visible(link) ? link.closest('._2CEKFex6JMsAse2lqMMjUp') : null;
+            setMenuFallback(!enhancedTop && !nativeItem && !searchSlot);
             if (enhancedTop && existing?.classList.contains('gr-enhanced-trigger') &&
                 existing.parentElement === enhancedTop.parentElement) return;
-            const link = doc.querySelector('a[href$="/library/collections"]');
-            const nativeItem = link?.closest('._2CEKFex6JMsAse2lqMMjUp');
-            if (!enhancedTop && nativeItem && existing?.previousElementSibling === nativeItem) return;
+            if (searchSlot && existing?.matches('.gr-search-trigger') && searchSlot.nextElementSibling === existing) return;
+            if (nativeItem && existing?.previousElementSibling === nativeItem) return;
             existing?.remove();
-            if (!enhancedTop && !nativeItem) return;
+            if (!enhancedTop && !nativeItem && !searchSlot) return;
 
-            const classes = enhancedTop
-                ? ['se-list-top', 'gr-enhanced-trigger', 'gr-roulette-item']
-                : [...link.classList].filter(name => name !== 'eNLOx4LVceeMwRvTVWh3' && name !== 'Selected');
+            let classes;
+            if (enhancedTop) classes = ['se-list-top', 'gr-enhanced-trigger', 'gr-roulette-item'];
+            else if (searchSlot) classes = ['gr-search-trigger', 'gr-roulette-item'];
+            else classes = [...link.classList].filter(name => name !== 'eNLOx4LVceeMwRvTVWh3' && name !== 'Selected');
             const trigger = element(doc, 'button', [...classes, 'gr-trigger'].join(' '));
             trigger.type = 'button';
             trigger.title = 'Game Roulette';
             trigger.setAttribute('aria-label', 'Game Roulette');
             const glyph = element(doc, 'span', 'gr-glyph');
             glyph.setAttribute('aria-hidden', 'true');
-            const nativeIcon = enhancedTop ? null : link.firstElementChild;
+            const nativeIcon = nativeItem && link.firstElementChild;
             if (nativeIcon && doc.defaultView.getComputedStyle(nativeIcon).width === '30px') {
                 glyph.dataset.stockSize = '';
             }
@@ -1855,6 +3743,25 @@ function startGameRoulette(fontBase64 = "") {
             trigger.addEventListener('click', () => openRoulette(doc, collectionRoute(), trigger));
             if (enhancedTop) {
                 enhancedTop.before(trigger);
+                return;
+            }
+            if (searchSlot) {
+                const filterContainer = searchRow.querySelector(':scope > .AdvancedSearchContainer');
+                const filterButton = filterContainer?.querySelector('.AdvancedSearchButton');
+                const filterIcon = filterButton?.querySelector('svg :is(path, line, use, rect)');
+                if (filterIcon) {
+                    const {fill, stroke, color} = doc.defaultView.getComputedStyle(filterIcon);
+                    trigger.style.setProperty('--gr-toolbar-icon', stroke !== 'none' ? stroke : fill !== 'none' ? fill : color);
+                }
+                if (filterButton && !filterButton.matches(':hover, :focus-within')) {
+                    const backdrop = doc.defaultView.getComputedStyle(filterContainer).backgroundColor;
+                    const {backgroundColor, border, borderRadius} = doc.defaultView.getComputedStyle(filterButton);
+                    trigger.style.setProperty('--gr-toolbar-background', backdrop);
+                    trigger.style.setProperty('--gr-toolbar-fill', backgroundColor);
+                    trigger.style.setProperty('--gr-toolbar-border', border);
+                    trigger.style.setProperty('--gr-toolbar-radius', borderRadius);
+                }
+                searchSlot.after(trigger);
                 return;
             }
             const item = element(doc, 'div', nativeItem.className + ' gr-roulette-item');
@@ -1868,7 +3775,10 @@ function startGameRoulette(fontBase64 = "") {
             queued = true;
             doc.defaultView.requestAnimationFrame(mount);
         };
-        new doc.defaultView.MutationObserver(schedule).observe(doc.body, {subtree: true, childList: true});
+        const layoutChanges = new doc.defaultView.MutationObserver(schedule);
+        layoutChanges.observe(doc.body, {subtree: true, childList: true});
+        layoutChanges.observe(doc.head, {childList: true});
+        doc.head.addEventListener('load', schedule, true);
         const browser = window.MainWindowBrowserManager?.m_browser;
         browser?.on?.('finished-request', schedule);
         mount();
@@ -1878,6 +3788,8 @@ function startGameRoulette(fontBase64 = "") {
     Millennium.AddWindowCreateHook?.(view => {
         if (view.m_strName?.startsWith('SP ') && !view.m_strName.includes('BPM')) {
             attach(view.m_popup?.document);
+        } else if (view.m_popup?.document?.title === 'Library Supernav') {
+            updateLibraryMenu();
         }
     });
 
@@ -1896,6 +3808,7 @@ function startGameRoulette(fontBase64 = "") {
         return h(api.Field, {label, description, bottomSeparator: 'standard', focusable: true},
             h(api.Toggle, {
                 value,
+                disabled: name === 'themeSong' && !themeSongAvailable(),
                 onChange: next => setOption(name, next),
             })
         );
@@ -1907,6 +3820,8 @@ function startGameRoulette(fontBase64 = "") {
         content: h(react.Fragment, null,
             h(SettingsToggle, {name: 'hltb', label: 'HLTB Support', description: 'Show HowLongToBeat estimates, including Main + Extras when Main Story is unavailable.'}),
             h(SettingsToggle, {name: 'sound', label: 'Sound', description: 'Play sounds during the spin and when a game is picked.'}),
+            h(SettingsToggle, {name: 'themeSong', label: 'Game Theme Song Support',
+                description: 'Prepare the winner’s music during the spin. Requires Game Theme Song.'}),
             h(SettingsToggle, {name: 'winnerBanner', label: 'Winner Banner', description: 'Show the winning game’s banner behind the result.'}),
             h(SettingsToggle, {name: 'steamRating', label: 'Steam Review Rating', description: 'Show a star and arc beside the winner. The arc shows the share of positive Steam reviews. Hover for the exact percentage and review count.'}),
             showLegacyWinnerLogo

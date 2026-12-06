@@ -1,7 +1,7 @@
 {
   "name": "game-roulette",
   "common_name": "Game Roulette",
-  "description": "Pick a random game from a Steam collection with an animated roll.",
-  "version": "1.0.48",
+  "description": "Spin to pick a game from your Steam library or wishlist.",
+  "version": "1.1.0",
   "backendType": "lua"
 }
