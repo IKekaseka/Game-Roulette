@@ -511,7 +511,6 @@ function startGameRoulette(fontBase64 = "") {
         .gr-dialog .gr-gallery-expand:focus-visible {
             outline: 1px solid var(--gr-accent) !important; outline-offset: -2px;
         }
-        .gr-dialog .gr-gallery-expand[aria-busy="true"] { cursor: progress; }
         @media (hover: none) { .gr-gallery-expand span { opacity: 1; } }
         .gr-gallery-viewer {
             --gr-gallery-ratio: calc(16 / 9);
@@ -528,15 +527,18 @@ function startGameRoulette(fontBase64 = "") {
         .gr-gallery-viewer::backdrop { background: rgb(8 9 13 / .5); }
         .gr-gallery-viewer[data-closing]::backdrop { opacity: 0; }
         .gr-gallery-viewer img {
-            display: block; inline-size: auto; block-size: auto;
+            display: block; inline-size: 100%; block-size: 100%;
             max-inline-size: 100%; max-block-size: 100%;
             object-fit: contain; border-radius: inherit;
         }
         .gr-dialog .gr-gallery-control {
             position: absolute; z-index: 1; display: grid; place-items: center;
-            box-sizing: border-box; inline-size: 36px; block-size: 36px;
-            padding: 0; border: 0; background: transparent; box-shadow: none;
+            box-sizing: border-box; inline-size: 28px; block-size: 28px;
+            padding: 0; border: 0; border-radius: 50%;
+            background: rgb(10 12 18 / .48);
+            box-shadow: 0 2px 8px rgb(0 0 0 / .4), inset 0 0 0 1px rgb(255 255 255 / .12);
             color: white; cursor: pointer;
+            transition: background-color 140ms ease, box-shadow 140ms ease, transform 110ms ease, color 140ms ease;
         }
         .gr-gallery-mark {
             grid-area: 1 / 1; display: block; inline-size: 14px; block-size: 14px;
@@ -550,6 +552,8 @@ function startGameRoulette(fontBase64 = "") {
         .gr-gallery-step .gr-gallery-mark::before {
             clip-path: path("M 2.8 1.3 L 8.5 6.2 Q 9.4 7 8.5 7.8 L 2.8 12.7 Q 2 13.4 1.3 12.6 Q .6 11.8 1.4 11.1 L 6.1 7 L 1.4 2.9 Q .6 2.2 1.3 1.4 Q 2 .6 2.8 1.3 Z");
         }
+        .gr-gallery-prev .gr-gallery-mark { transform: translateX(-1px); }
+        .gr-gallery-next .gr-gallery-mark { transform: translateX(1px); }
         .gr-gallery-prev .gr-gallery-mark::before { transform: scaleX(-1); }
         .gr-gallery-close .gr-gallery-mark::before {
             clip-path: polygon(16% 5%, 50% 39%, 84% 5%, 95% 16%, 61% 50%, 95% 84%, 84% 95%, 50% 61%, 16% 95%, 5% 84%, 39% 50%, 5% 16%);
@@ -558,6 +562,16 @@ function startGameRoulette(fontBase64 = "") {
         .gr-dialog .gr-gallery-step { inset-block: 0; margin-block: auto; }
         .gr-dialog .gr-gallery-prev { inset-inline-start: 8px; }
         .gr-dialog .gr-gallery-next { inset-inline-end: 8px; }
+        .gr-dialog .gr-gallery-control:hover {
+            background: rgb(10 12 18 / .78);
+            box-shadow: 0 2px 10px rgb(0 0 0 / .5), inset 0 0 0 1px rgb(255 255 255 / .26);
+            color: var(--gr-accent); transform: scale(1.06);
+        }
+        .gr-dialog .gr-gallery-control:active {
+            background: color-mix(in srgb, var(--gr-accent) 28%, rgb(10 12 18 / .85));
+            box-shadow: 0 2px 8px rgb(0 0 0 / .45), inset 0 0 0 1px var(--gr-accent);
+            transform: scale(.92);
+        }
         .gr-gallery-control:hover .gr-gallery-mark {
             filter: drop-shadow(0 0 2px #000) drop-shadow(0 1px 3px #000);
         }
@@ -567,7 +581,6 @@ function startGameRoulette(fontBase64 = "") {
                 outline: 1px solid Highlight !important; outline-offset: -4px;
             }
         }
-        .gr-gallery-viewer[aria-busy="true"] .gr-gallery-step { cursor: progress; }
         @media (prefers-reduced-motion: no-preference) {
             .gr-details-gallery img[data-current] { transition: opacity 320ms ease-in-out; }
             .gr-gallery-expand span { transition: opacity 140ms ease-out; }
@@ -1435,14 +1448,20 @@ function startGameRoulette(fontBase64 = "") {
     function artSources(game) {
         const id = Number(game.appid);
         const appStore = window.appStore;
+        const owned = !game.wishlist || Boolean(appStore?.GetAppOverviewByAppID?.(id));
         const edition = game.rtStoreAssetModifyTime || 0;
         const local = filename => '/assets/' + id + '/' + filename + '?c=' + edition;
+        const cdn = 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' + id + '/';
         const images = game.wishlist?.cover ? [game.wishlist.cover] : [];
-        try {
-            images.push(...(appStore?.GetCustomVerticalCapsuleURLs?.(game) || []));
-            images.push(...(appStore?.GetCachedVerticalCapsuleURL?.(game) || []));
-        } catch {}
-        images.push(local('library_600x900.jpg'));
+        if (owned) {
+            try {
+                images.push(...(appStore?.GetCustomVerticalCapsuleURLs?.(game) || []));
+                images.push(...(appStore?.GetCachedVerticalCapsuleURL?.(game) || []));
+            } catch {}
+            images.push(local('library_600x900.jpg'));
+        } else if (game.app_type === 1 && id < 0x80000000) {
+            images.push(cdn + 'library_600x900.jpg', cdn + 'header.jpg');
+        }
         try {
             const storeAssets = window.StoreItemCache?.GetApp?.(id)?.GetAssets?.();
             images.push(
@@ -1453,12 +1472,14 @@ function startGameRoulette(fontBase64 = "") {
             );
         } catch {}
         if (game.app_type === 1 && id < 0x80000000) {
-            const cdn = 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' + id + '/';
-            images.push(cdn + 'library_600x900.jpg', local('library_header.jpg'), local('header.jpg'), cdn + 'header.jpg');
-        } else {
+            images.push(cdn + 'library_600x900.jpg');
+            if (owned) images.push(local('library_header.jpg'), local('header.jpg'));
+            images.push(cdn + 'header.jpg');
+        } else if (owned) {
             try { images.push(...(appStore?.GetCustomLandcapeImageURLs?.(game) || [])); } catch {}
             images.push(local('header.jpg'));
         }
+        if (game.wishlist?.wide) images.push(game.wishlist.wide);
         return [...new Set(images.filter(source => typeof source === 'string' && source))];
     }
 
@@ -1618,7 +1639,14 @@ function startGameRoulette(fontBase64 = "") {
 
     function descriptionScreenshots(game, screenshots) {
         const covers = new Set(artSources(game).map(artworkPath));
-        return [...new Set(screenshots)].filter(source => typeof source === 'string' && !covers.has(artworkPath(source))).slice(0, 3);
+        const seen = new Set();
+        return (screenshots || []).filter(source => {
+            if (typeof source !== 'string') return false;
+            const path = artworkPath(source);
+            if (covers.has(path) || seen.has(path)) return false;
+            seen.add(path);
+            return true;
+        });
     }
 
     function descriptionImageSources(source) {
@@ -1653,9 +1681,10 @@ function startGameRoulette(fontBase64 = "") {
                         image.crossOrigin = 'anonymous';
                     }
                     image.src = source;
+                    const waitMs = /^https?:\/\//i.test(source) ? 6500 : 1800;
                     await Promise.race([
                         image.decode(),
-                        new Promise((resolve, reject) => { timeout = setTimeout(reject, 2200); }),
+                        new Promise((resolve, reject) => { timeout = setTimeout(reject, waitMs); }),
                     ]);
                     const minWidth = kind === 'icon' ? 16 : 48;
                     const minHeight = kind === 'icon' ? 16 : 32;
@@ -1680,12 +1709,21 @@ function startGameRoulette(fontBase64 = "") {
             }
             return null;
         })().catch(() => null).then(image => {
+            entry.image = image;
             entry.expires = Date.now() + (image ? 300000 : 20000);
             return image;
         });
         cache.set(key, entry);
         if (cache.size > 160) cache.delete(cache.keys().next().value);
         return entry.request;
+    }
+
+    function cachedArtwork(doc, game, kind = 'cover') {
+        const cache = coverCache.get(doc);
+        if (!cache) return null;
+        const key = [game.appid, game.rt_custom_image_mtime, game.rtStoreAssetModifyTime, kind, ''].join(':');
+        const cached = cache.get(key);
+        return cached && cached.expires > Date.now() && cached.image ? cached.image : null;
     }
 
     function random(games) {
@@ -1729,21 +1767,39 @@ function startGameRoulette(fontBase64 = "") {
         const label = element(doc, 'div', 'gr-cover-fallback');
         const initial = [...game.display_name.trim()][0] || '?';
         label.append(element(doc, 'b', '', initial.toUpperCase()), element(doc, 'span', 'gr-cover-title', game.display_name));
+        label.hidden = true;
         art.append(label);
         card.append(art);
-        const loadCover = () => void loadArtwork(doc, game).then(cover => {
-            if (!cover || !card.isConnected) return;
+        const applyCover = cover => {
+            if (!cover) return;
             const image = cover.cloneNode();
             image.alt = '';
             const wide = cover.naturalWidth >= cover.naturalHeight;
             card.classList.toggle('gr-card-wide', wide);
-            if (!wide) label.hidden = true;
+            label.hidden = !wide;
             art.append(image);
             if (prepareSharpCover) {
                 const sharpLayer = image.cloneNode();
                 sharpLayer.classList.add('gr-cover-sharp-layer');
                 art.append(sharpLayer);
             }
+        };
+        const ready = cachedArtwork(doc, game);
+        if (ready) {
+            applyCover(ready);
+            return card;
+        }
+        const fallbackTimer = doc.defaultView.setTimeout(() => {
+            if (card.isConnected && !art.querySelector('img')) label.hidden = false;
+        }, 350);
+        const loadCover = () => void loadArtwork(doc, game).then(cover => {
+            doc.defaultView.clearTimeout(fallbackTimer);
+            if (!card.isConnected) return;
+            if (!cover) {
+                label.hidden = false;
+                return;
+            }
+            applyCover(cover);
         });
         if (deferArtwork) pendingCardArtwork.set(card, loadCover);
         else loadCover();
@@ -2316,9 +2372,8 @@ function startGameRoulette(fontBase64 = "") {
         };
         const preloadOriginal = index => {
             const source = originals[index];
-            if (preloading || doc.hidden || !panel.open || closing || !source || originalCache.has(source)) return;
-            preloading = true;
-            void loadOriginal(index, 'low').finally(() => { preloading = false; });
+            if (doc.hidden || !panel.open || closing || !source || originalCache.has(source)) return;
+            void loadOriginal(index, 'low');
         };
         const showGalleryShot = index => {
             if (index === currentImage) return;
@@ -2345,7 +2400,7 @@ function startGameRoulette(fontBase64 = "") {
         expand.addEventListener('focus', syncGallery);
         expand.addEventListener('blur', () => queueMicrotask(syncGallery));
         const showOriginal = async index => {
-            if (!panel.open || closing || viewer.hasAttribute('data-closing') || originalRequest || !originals[index]) return;
+            if (!panel.open || closing || viewer.hasAttribute('data-closing') || !originals[index]) return;
             const opening = !viewer.open;
             const control = opening ? expand : viewer;
             const request = {};
@@ -2353,6 +2408,27 @@ function startGameRoulette(fontBase64 = "") {
             control.removeAttribute('title');
             control.setAttribute('aria-busy', 'true');
             syncGallery();
+
+            const thumb = shots[index];
+            if (thumb?.src) {
+                const preview = new view.Image();
+                preview.alt = viewer.getAttribute('aria-label');
+                preview.draggable = false;
+                preview.src = thumb.src;
+                viewer.querySelector('img')?.remove();
+                viewer.append(preview);
+                showGalleryShot(index);
+                if (opening) {
+                    const ratio = thumb.naturalWidth && thumb.naturalHeight
+                        ? thumb.naturalWidth / thumb.naturalHeight : 16 / 9;
+                    viewer.style.setProperty('--gr-gallery-ratio', String(ratio));
+                    viewer.showModal();
+                    if (allowMotion.matches) viewerMotion = viewer.animate(
+                        [{opacity: 0, scale: '.95'}, {opacity: 1, scale: '1'}],
+                        {duration: 220, easing: 'cubic-bezier(.2,.7,.25,1)'});
+                }
+            }
+
             try {
                 const image = await loadOriginal(index);
                 if (originalRequest !== request || !panel.isConnected || !panel.open || closing) return;
@@ -2363,14 +2439,19 @@ function startGameRoulette(fontBase64 = "") {
                 viewer.querySelector('img')?.remove();
                 viewer.append(image);
                 showGalleryShot(index);
-                if (opening) {
+                if (!viewer.open) {
                     viewer.style.setProperty('--gr-gallery-ratio', String(image.naturalWidth / image.naturalHeight));
                     viewer.showModal();
+                    if (allowMotion.matches) viewerMotion = viewer.animate(
+                        [{opacity: 0, scale: '.95'}, {opacity: 1, scale: '1'}],
+                        {duration: 220, easing: 'cubic-bezier(.2,.7,.25,1)'});
+                } else if (image.naturalWidth && image.naturalHeight) {
+                    viewer.style.setProperty('--gr-gallery-ratio', String(image.naturalWidth / image.naturalHeight));
                 }
-                if (opening && allowMotion.matches) viewerMotion = viewer.animate(
-                    [{opacity: 0, scale: '.95'}, {opacity: 1, scale: '1'}],
-                    {duration: 220, easing: 'cubic-bezier(.2,.7,.25,1)'});
-                preloadOriginal((currentImage + 1) % originals.length);
+                if (originals.length > 1) {
+                    preloadOriginal((index + 1) % originals.length);
+                    preloadOriginal((index - 1 + originals.length) % originals.length);
+                }
             } finally {
                 if (originalRequest === request) {
                     originalRequest = undefined;
@@ -2886,8 +2967,13 @@ function startGameRoulette(fontBase64 = "") {
                     if (store?.about && (!prefix || store.about.startsWith(prefix))) return store.about;
                     return short;
                 }),
-                loadImages(details?.screenshots ?? []).then(async images => images.length
-                    ? images : loadImages((await loadStore())?.screenshots ?? [])),
+                (async () => {
+                    const cachedShots = details?.screenshots ?? [];
+                    const storeShots = cachedShots.length < 4 ? ((await loadStore())?.screenshots ?? []) : [];
+                    const merged = [...cachedShots, ...storeShots];
+                    const images = await loadImages(merged);
+                    return images.length ? images : loadImages((await loadStore())?.screenshots ?? []);
+                })(),
             ]);
             return {details, text, images};
         };
@@ -2981,6 +3067,12 @@ function startGameRoulette(fontBase64 = "") {
             // Keep the same image filter on this set of cards through the stop.
             track.toggleAttribute('data-spin-cards', spinningWinnerIndex >= 0);
             track.style.transform = '';
+            if (spinningWinnerIndex >= 0) {
+                for (const offset of [0, -1, 1, -2, 2, -3, 3]) {
+                    const target = games[spinningWinnerIndex + offset];
+                    if (target) void loadArtwork(doc, target);
+                }
+            }
             track.replaceChildren(...games.map((game, index) =>
                 makeCard(doc, game, index === spinningWinnerIndex, spinningWinnerIndex >= 0)));
         };
@@ -3328,6 +3420,10 @@ function startGameRoulette(fontBase64 = "") {
                     oldCards.slice(0, centerIndex - firstIndex).forEach(card => card.remove());
                     oldCards.slice(centerIndex + firstIndex + 1).forEach(card => card.remove());
                     const cards = buildSpinCards(games, startGame, selected, firstIndex, winnerIndex, leadingGames);
+                    for (const offset of [0, -1, 1, -2, 2, -3, 3]) {
+                        const target = cards[winnerIndex + offset];
+                        if (target) void loadArtwork(doc, target);
+                    }
                     track.append(...cards.slice(visibleCards.length).map((game, index) =>
                         makeCard(doc, game, index + visibleCards.length === winnerIndex, true)));
                     measureOutline();
