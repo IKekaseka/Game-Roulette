@@ -1208,30 +1208,92 @@ function startGameRoulette(fontBase64 = "") {
     }
 
     let wishlistStores;
-    function getWishlistStores() {
+    let wishlistStoresPending;
+    async function getWishlistStores() {
         if (wishlistStores) return wishlistStores;
-        let require;
-        const findStore = method => {
-            if (!require) window.webpackChunksteamui?.push([[Symbol()], {}, runtime => { require = runtime; }]);
-            const factories = Object.entries(require?.m ?? {});
-            const declaration = new RegExp(method + '\\([^)]*\\)\\s*\\{');
-            const entry = factories.find(([, factory]) => declaration.test(Function.prototype.toString.call(factory)));
-            const exports = entry && require(entry[0]);
-            return exports && Object.values(exports).find(value =>
-                typeof value?.prototype?.[method] === 'function' && typeof value.Get === 'function')?.Get();
-        };
-        const account = window.GDynamicStore?.GetWishlistGamesInUserOrder
-            ? window.GDynamicStore : findStore('GetWishlistGamesInUserOrder');
-        const catalog = window.StoreItemCache?.QueueMultipleAppRequests
-            ? window.StoreItemCache : findStore('QueueMultipleAppRequests');
-        if (!account?.GetWishlistGamesInUserOrder || !catalog?.QueueMultipleAppRequests) {
-            throw new Error('Steam wishlist data is unavailable');
-        }
-        return wishlistStores = {account, catalog};
+        if (wishlistStoresPending) return wishlistStoresPending;
+        wishlistStoresPending = (async () => {
+            const chunks = [window.webpackChunksteamui, ...Array.from(document.defaultView?.frames || []).map(f => {
+                try { return f.webpackChunksteamui; } catch { return null; }
+            })].filter(Boolean);
+            const matchFromExports = (exports, method) => {
+                if (!exports || typeof exports !== 'object') return null;
+                for (const value of Object.values(exports)) {
+                    if (!value) continue;
+                    try {
+                        if (typeof value?.prototype?.[method] === 'function' && typeof value.Get === 'function') {
+                            const inst = value.Get();
+                            if (typeof inst?.[method] === 'function') return inst;
+                        }
+                        if (typeof value?.[method] === 'function') return value;
+                    } catch {}
+                }
+                return null;
+            };
+            const findWebpackStore = method => {
+                const declaration = new RegExp(method + '\\s*\\([^)]*\\)\\s*\\{');
+                for (const chunk of chunks) {
+                    let require;
+                    try { chunk.push([[Symbol()], {}, runtime => { require = runtime; }]); } catch {}
+                    if (!require) continue;
+                    for (const mod of Object.values(require.c ?? {})) {
+                        const found = matchFromExports(mod?.exports, method);
+                        if (found) return found;
+                    }
+                    for (const [id, factory] of Object.entries(require.m ?? {})) {
+                        try {
+                            if (!declaration.test(Function.prototype.toString.call(factory))) continue;
+                            const found = matchFromExports(require(id), method);
+                            if (found) return found;
+                        } catch {}
+                    }
+                }
+                return null;
+            };
+            let account = window.GDynamicStore?.GetWishlistGamesInUserOrder
+                ? window.GDynamicStore : findWebpackStore('GetWishlistGamesInUserOrder');
+            let catalog = window.StoreItemCache?.QueueMultipleAppRequests
+                ? window.StoreItemCache : findWebpackStore('QueueMultipleAppRequests');
+            if (!account?.GetWishlistGamesInUserOrder || !catalog?.QueueMultipleAppRequests) {
+                const urls = new Set();
+                for (const entry of performance.getEntriesByType?.('resource') || []) {
+                    if (typeof entry?.name === 'string' && /\/chunk~[^?#]+\.js(?:\?[^#]*)?$/i.test(entry.name)) {
+                        urls.add(entry.name);
+                    }
+                }
+                if (!urls.size) {
+                    try {
+                        const libText = await fetch('/library.js', {cache: 'force-cache'}).then(r => r.text());
+                        for (const m of libText.matchAll(/["'](\.\/chunk~[^"']+\.js(?:\?[^"']*)?)["']/g)) {
+                            urls.add(new URL(m[1], location.origin + '/').href);
+                        }
+                    } catch {}
+                }
+                const list = [...urls];
+                for (let i = 0; i < list.length && (!account || !catalog); i += 10) {
+                    await Promise.all(list.slice(i, i + 10).map(async url => {
+                        try {
+                            const text = await fetch(url, {cache: 'force-cache'}).then(r => r.ok ? r.text() : '');
+                            const needAccount = !account && /GetWishlistGamesInUserOrder\s*\([^)]*\)\s*\{/.test(text);
+                            const needCatalog = !catalog && /QueueMultipleAppRequests\s*\([^)]*\)\s*\{/.test(text);
+                            if (!needAccount && !needCatalog) return;
+                            const mod = await import(url);
+                            if (!account) account = matchFromExports(mod, 'GetWishlistGamesInUserOrder') || account;
+                            if (!catalog) catalog = matchFromExports(mod, 'QueueMultipleAppRequests') || catalog;
+                        } catch {}
+                    }));
+                }
+            }
+            if (!account?.GetWishlistGamesInUserOrder || !catalog?.QueueMultipleAppRequests) {
+                throw new Error('Steam wishlist data is unavailable');
+            }
+            return wishlistStores = {account, catalog};
+        })().finally(() => { wishlistStoresPending = undefined; });
+        return wishlistStoresPending;
     }
 
     async function loadWishlistGames() {
-        const {account, catalog} = getWishlistStores();
+        const {account, catalog} = await getWishlistStores();
         await account.HintLoad?.();
         if (account.BIsLoaded && !account.BIsLoaded()) throw new Error('Steam wishlist could not be loaded');
         const wishlist = account.GetWishlistGamesInUserOrder();
@@ -1267,7 +1329,7 @@ function startGameRoulette(fontBase64 = "") {
         if (game.app_type !== 1 || !Number.isInteger(appid) || appid <= 0 || appid >= 0x80000000) return null;
         let timeout;
         try {
-            const catalog = window.StoreItemCache ?? getWishlistStores().catalog;
+            const catalog = window.StoreItemCache ?? (await getWishlistStores()).catalog;
             await Promise.race([
                 catalog.QueueAppRequest(appid, {include_basic_info: true, include_screenshots: true, include_release: true}),
                 new Promise(resolve => { timeout = setTimeout(resolve, 3500); }),
@@ -1527,7 +1589,7 @@ function startGameRoulette(fontBase64 = "") {
             if (hero) return [hero, wide].filter(Boolean);
             let screenshot;
             try {
-                const {catalog} = getWishlistStores();
+                const {catalog} = await getWishlistStores();
                 await catalog.QueueAppRequest(id, {include_assets: true, include_screenshots: true});
                 screenshot = catalog.GetApp(id)?.GetScreenshots(true)?.[0];
             } catch {}
@@ -4077,3 +4139,4 @@ function startGameRoulette(fontBase64 = "") {
         ),
     };
 }
+
